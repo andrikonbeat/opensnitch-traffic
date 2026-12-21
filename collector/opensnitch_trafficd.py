@@ -143,11 +143,18 @@ class NethogsTraceParser:
 
 
 class NethogsDeltaTracker:
-    """Convert cumulative nethogs totals into per-interval delta events."""
+    """Convert cumulative nethogs totals into per-interval delta events.
+
+    nethogs reports cumulative totals since it started.  The first snapshot is
+    only used to initialise the tracker and never emitted as an event, so the
+    accumulated traffic from before the collector started is not counted as a
+    single giant delta.
+    """
 
     def __init__(self, exe_resolver=None):
         self._prev = {}
         self._resolver = exe_resolver or resolve_exe
+        self._initialized = False
 
     def update(self, samples):
         current_keys = set()
@@ -178,6 +185,12 @@ class NethogsDeltaTracker:
         for key in list(self._prev.keys()):
             if key not in current_keys:
                 del self._prev[key]
+
+        if not self._initialized:
+            # Prime the tracker with the first snapshot; emit real deltas only
+            # from the second snapshot onwards.
+            self._initialized = True
+            return []
 
         return [
             Event(exe=key[0], comm=key[1], uid=key[2], rx=values[0], tx=values[1])
