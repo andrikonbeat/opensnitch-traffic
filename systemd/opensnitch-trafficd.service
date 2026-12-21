@@ -1,0 +1,19 @@
+[Unit]
+Description=OpenSnitch traffic accounting collector
+Documentation=https://github.com/ (local repository: opensnitch-traffic)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/opensnitch-traffic/opensnitch_trafficd.py --backend auto --interval 1
+Restart=always
+RestartSec=3
+Environment=OPENSNITCH_TRAFFIC_DB=/var/lib/opensnitch-traffic/usage.sqlite
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,509 @@
+#!/usr/bin/env python3
+"""opensnitch-trafficd — root collector for per-application traffic usage.
+
+Default backend: nethogs (packet capture per socket inode, TCP+UDP, loopback
+excluded by default).  Optional backend: eBPF via BCC (socket-level bytes).
+The collector writes minute buckets, daily aggregates and live rates into
+SQLite so the OpenSnitch UI plugin can show realtime and historical usage.
+"""
+
+import argparse
+import logging
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _candidate in (
+    os.environ.get("OPENSNITCH_TRAFFIC_LIB", ""),
+    "/usr/local/lib/opensnitch-traffic",
+    os.path.join(os.path.dirname(_HERE), "common"),
+):
+    if _candidate and os.path.isdir(os.path.join(_candidate, "opensnitch_traffic")):
+        if _candidate not in sys.path:
+            sys.path.insert(0, _candidate)
+        break
+
+from opensnitch_traffic import db as traffic_db  # noqa: E402
+
+LOG = logging.getLogger("opensnitch-trafficd")
+
+DEFAULT_DB = "/var/lib/opensnitch-traffic/usage.sqlite"
+
+
+class BackendError(RuntimeError):
+    """Raised when the traffic capture backend cannot run."""
+
+
+@dataclass
+class Event:
+    exe: str
+    comm: str
+    uid: int
+    rx: int
+    tx: int
+
+
+@dataclass
+class Batch:
+    events: list
+    ts: float
+    elapsed: float
+
+
+@dataclass
+class RawSample:
+    name: str
+    pid: int
+    uid: int
+    tx: int
+    rx: int
+
+
+def resolve_exe(pid, fallback=""):
+    """Resolve the executable path for a live PID, with a safe fallback."""
+    if pid and pid > 0:
+        try:
+            exe = os.readlink("/proc/{0}/exe".format(pid))
+            if exe.endswith(" (deleted)"):
+                exe = exe[: -len(" (deleted)")]
+            if exe:
+                return exe
+        except OSError:
+            pass
+    return fallback or "unknown"
+
+
+def uid_for_pid(pid):
+    try:
+        return os.stat("/proc/{0}".format(pid)).st_uid
+    except OSError:
+        return -1
+
+
+class NethogsTraceParser:
+    """Incremental parser for ``nethogs -t -v 2`` trace output.
+
+    Each trace block starts with a ``Refreshing:`` line and contains lines of
+    the form ``name/pid/uid<TAB>sent<TAB>received``.  ``feed_line`` returns
+    the completed block of samples when the next ``Refreshing:`` line is seen.
+    """
+
+    def __init__(self):
+        self._current = []
+
+    def feed_line(self, line):
+        line = line.rstrip("\r\n")
+        if line.strip() == "Refreshing:":
+            completed = self._current
+            self._current = []
+            return completed
+        if not line.strip():
+            return None
+        sample = self.parse_sample_line(line)
+        if sample is not None:
+            self._current.append(sample)
+        return None
+
+    def flush(self):
+        completed = self._current
+        self._current = []
+        return completed
+
+    @staticmethod
+    def parse_sample_line(line):
+        parts = line.rsplit("\t", 2)
+        if len(parts) != 3:
+            return None
+        ident, sent_raw, recv_raw = parts
+        try:
+            sent = float(sent_raw)
+            recv = float(recv_raw)
+            name, pid_raw, uid_raw = ident.rsplit("/", 2)
+            pid = int(pid_raw)
+            uid = int(uid_raw)
+        except (TypeError, ValueError):
+            return None
+        if pid <= 0 or not name or name in ("unknown TCP", "unknown UDP", "unknown IP"):
+            return None
+        return RawSample(
+            name=name,
+            pid=pid,
+            uid=uid,
+            tx=max(int(round(sent)), 0),
+            rx=max(int(round(recv)), 0),
+        )
+
+
+class NethogsDeltaTracker:
+    """Convert cumulative nethogs totals into per-interval delta events."""
+
+    def __init__(self, exe_resolver=None):
+        self._prev = {}
+        self._resolver = exe_resolver or resolve_exe
+
+    def update(self, samples):
+        current_keys = set()
+        aggregated = {}
+        for sample in samples:
+            if sample.pid <= 0:
+                continue
+            key = (sample.pid, sample.uid, sample.name)
+            current_keys.add(key)
+            rx = max(int(sample.rx), 0)
+            tx = max(int(sample.tx), 0)
+            previous = self._prev.get(key)
+            if previous is None or rx < previous[0] or tx < previous[1]:
+                delta_rx, delta_tx = rx, tx
+            else:
+                delta_rx = rx - previous[0]
+                delta_tx = tx - previous[1]
+            self._prev[key] = (rx, tx)
+            if delta_rx <= 0 and delta_tx <= 0:
+                continue
+            exe = self._resolver(sample.pid, sample.name) or sample.name
+            comm = os.path.basename(exe) or os.path.basename(sample.name) or "unknown"
+            agg_key = (exe, comm, sample.uid)
+            acc = aggregated.setdefault(agg_key, [0, 0])
+            acc[0] += delta_rx
+            acc[1] += delta_tx
+
+        for key in list(self._prev.keys()):
+            if key not in current_keys:
+                del self._prev[key]
+
+        return [
+            Event(exe=key[0], comm=key[1], uid=key[2], rx=values[0], tx=values[1])
+            for key, values in aggregated.items()
+            if values[0] > 0 or values[1] > 0
+        ]
+
+
+class NethogsBackend:
+    """Capture traffic using the external ``nethogs`` tool in trace mode."""
+
+    def __init__(self, interval=1, devices=None, binary="nethogs", popen=None):
+        self.interval = max(int(interval), 1)
+        self.devices = list(devices or [])
+        self.binary = binary
+        self._popen = popen or subprocess.Popen
+
+    def command(self):
+        cmd = [
+            self.binary,
+            "-t",
+            "-v",
+            "2",
+            "-d",
+            str(self.interval),
+            "-C",
+        ]
+        cmd.extend(self.devices)
+        return cmd
+
+    def iter_batches(self, stop_event=None):
+        cmd = self.command()
+        LOG.info("starting traffic collector: %s", " ".join(cmd))
+        try:
+            proc = self._popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+        except FileNotFoundError as exc:
+            raise BackendError(
+                "nethogs no está instalado o no se encontró en PATH: {0}".format(exc)
+            )
+        except OSError as exc:
+            raise BackendError("no se pudo ejecutar nethogs: {0}".format(exc))
+
+        parser = NethogsTraceParser()
+        tracker = NethogsDeltaTracker()
+        tail = deque(maxlen=6)
+        last_ts = time.time()
+        try:
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    break
+                line = proc.stdout.readline()
+                if line == "":
+                    if stop_event is not None and stop_event.is_set():
+                        break
+                    rc = proc.poll()
+                    details = " | ".join(tail)
+                    raise BackendError(
+                        "nethogs terminó inesperadamente (código {0}): {1}".format(rc, details)
+                    )
+                tail.append(line.rstrip())
+                samples = parser.feed_line(line)
+                if samples is None:
+                    continue
+                events = tracker.update(samples)
+                now = time.time()
+                elapsed = max(now - last_ts, 0.1)
+                last_ts = now
+                if events:
+                    yield Batch(events=events, ts=now, elapsed=elapsed)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    proc.kill()
+
+
+# Optional eBPF backend (BCC).  It counts socket-level bytes for TCP and UDP
+# and attributes them to the current PID/comm.  It is opt-in because it does
+# not filter loopback connections the way nethogs does.
+EBPF_PROGRAM = r"""
+#include <uapi/linux/ptrace.h>
+#include <linux/sched.h>
+
+struct key_t {
+    u32 pid;
+    char comm[16];
+};
+
+struct val_t {
+    u64 rx;
+    u64 tx;
+};
+
+BPF_HASH(bytes, struct key_t, struct val_t, 65536);
+BPF_HASH(pending_udp, u64, u64, 1024);
+
+static inline void add_traffic(u64 rx, u64 tx) {
+    u64 id = bpf_get_current_pid_tgid();
+    struct key_t key = {};
+    key.pid = id >> 32;
+    bpf_get_current_comm(&key.comm, sizeof(key.comm));
+    struct val_t *val = bytes.lookup(&key);
+    if (val == 0) {
+        struct val_t zero = {};
+        bytes.update(&key, &zero);
+        val = bytes.lookup(&key);
+    }
+    if (val != 0) {
+        val->rx += rx;
+        val->tx += tx;
+    }
+}
+
+int kretprobe__tcp_sendmsg(struct pt_regs *ctx) {
+    int ret = PT_REGS_RC(ctx);
+    if (ret > 0) {
+        add_traffic(0, ret);
+    }
+    return 0;
+}
+
+int kretprobe__tcp_recvmsg(struct pt_regs *ctx) {
+    int ret = PT_REGS_RC(ctx);
+    if (ret > 0) {
+        add_traffic(ret, 0);
+    }
+    return 0;
+}
+
+int kprobe__udp_sendmsg(struct pt_regs *ctx) {
+    u64 id = bpf_get_current_pid_tgid();
+    u64 size = PT_REGS_PARM3(ctx);
+    pending_udp.update(&id, &size);
+    return 0;
+}
+
+int kretprobe__udp_sendmsg(struct pt_regs *ctx) {
+    u64 id = bpf_get_current_pid_tgid();
+    u64 *size = pending_udp.lookup(&id);
+    if (size == 0) {
+        return 0;
+    }
+    int ret = PT_REGS_RC(ctx);
+    if (ret >= 0) {
+        add_traffic(0, *size);
+    }
+    pending_udp.delete(&id);
+    return 0;
+}
+
+int kretprobe__udp_recvmsg(struct pt_regs *ctx) {
+    int ret = PT_REGS_RC(ctx);
+    if (ret > 0) {
+        add_traffic(ret, 0);
+    }
+    return 0;
+}
+"""
+
+
+class EbpfBackend:
+    """Socket-level eBPF accounting using BCC (requires root and python-bcc)."""
+
+    def __init__(self, interval=1):
+        self.interval = max(float(interval), 0.2)
+
+    def iter_batches(self, stop_event=None):
+        try:
+            from bcc import BPF
+        except Exception as exc:
+            raise BackendError("python-bcc no está disponible: {0}".format(exc))
+        try:
+            bpf = BPF(text=EBPF_PROGRAM)
+        except Exception as exc:
+            raise BackendError("no se pudo cargar el programa eBPF: {0}".format(exc))
+
+        LOG.info("starting eBPF traffic collector (socket-level bytes)")
+        table = bpf["bytes"]
+        last_ts = time.time()
+        try:
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    break
+                time.sleep(self.interval)
+                items = list(table.items())
+                if not items:
+                    continue
+                now = time.time()
+                elapsed = max(now - last_ts, 0.1)
+                last_ts = now
+                aggregated = {}
+                for key, val in items:
+                    try:
+                        table.delete(key)
+                    except Exception:
+                        pass
+                    pid = int(key.pid)
+                    raw_comm = key.comm
+                    if isinstance(raw_comm, bytes):
+                        comm = raw_comm.split(b"\x00", 1)[0].decode("utf-8", "replace")
+                    else:
+                        comm = str(raw_comm).split("\x00", 1)[0]
+                    exe = resolve_exe(pid, comm)
+                    comm = comm or os.path.basename(exe)
+                    uid = uid_for_pid(pid)
+                    rx = int(val.rx)
+                    tx = int(val.tx)
+                    if rx <= 0 and tx <= 0:
+                        continue
+                    acc = aggregated.setdefault((exe, comm, uid), [0, 0])
+                    acc[0] += rx
+                    acc[1] += tx
+                if aggregated:
+                    events = [
+                        Event(exe=k[0], comm=k[1], uid=k[2], rx=v[0], tx=v[1])
+                        for k, v in aggregated.items()
+                    ]
+                    yield Batch(events=events, ts=now, elapsed=elapsed)
+        finally:
+            try:
+                bpf.cleanup()
+            except Exception:
+                pass
+
+
+def make_backend(name, interval=1, devices=None, nethogs_bin="nethogs"):
+    if name == "nethogs":
+        return NethogsBackend(interval=interval, devices=devices, binary=nethogs_bin)
+    if name == "ebpf":
+        return EbpfBackend(interval=interval)
+    if name == "auto":
+        if shutil.which(nethogs_bin):
+            return NethogsBackend(interval=interval, devices=devices, binary=nethogs_bin)
+        LOG.warning("nethogs no encontrado; usando backend eBPF")
+        return EbpfBackend(interval=interval)
+    raise ValueError("backend desconocido: {0}".format(name))
+
+
+class Collector:
+    """Consumes backend batches and writes them into the traffic store."""
+
+    def __init__(self, store, backend):
+        self.store = store
+        self.backend = backend
+
+    def consume(self, batch):
+        return self.store.record_events(
+            batch.events, batch.ts, interval_seconds=batch.elapsed
+        )
+
+    def run(self, stop_event=None):
+        for batch in self.backend.iter_batches(stop_event=stop_event):
+            self.consume(batch)
+
+
+def build_arg_parser():
+    parser = argparse.ArgumentParser(
+        prog="opensnitch_trafficd",
+        description="Colector de consumo de datos por aplicación para OpenSnitch",
+    )
+    parser.add_argument("--db", default=os.environ.get("OPENSNITCH_TRAFFIC_DB", DEFAULT_DB))
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "nethogs", "ebpf"),
+        default=os.environ.get("OPENSNITCH_TRAFFIC_BACKEND", "auto"),
+    )
+    parser.add_argument("--interval", type=float, default=1.0)
+    parser.add_argument("--retention-days", type=int, default=traffic_db.RETENTION_DAYS_DEFAULT)
+    parser.add_argument(
+        "--devices",
+        default=os.environ.get("OPENSNITCH_TRAFFIC_DEVICES", ""),
+        help="lista separada por comas de interfaces para nethogs (vacío = todas las activas excepto loopback)",
+    )
+    parser.add_argument("--nethogs-bin", default="nethogs")
+    parser.add_argument("--log-level", default="INFO")
+    return parser
+
+
+def main(argv=None):
+    args = build_arg_parser().parse_args(argv)
+    logging.basicConfig(
+        level=getattr(logging, args.log_level.upper(), logging.INFO),
+        format="%(asctime)s %(name)s %(levelname)s %(message)s",
+    )
+    devices = [d.strip() for d in args.devices.split(",") if d.strip()]
+    stop_event = threading.Event()
+
+    def _stop(signum, frame):
+        LOG.info("señal %s recibida, deteniendo colector", signum)
+        stop_event.set()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    conn = None
+    try:
+        conn = traffic_db.connect(args.db)
+        store = traffic_db.Store(conn, retention_days=args.retention_days)
+        backend = make_backend(
+            args.backend,
+            interval=max(int(round(args.interval)), 1),
+            devices=devices,
+            nethogs_bin=args.nethogs_bin,
+        )
+        Collector(store, backend).run(stop_event=stop_event)
+    except BackendError as exc:
+        LOG.error("%s", exc)
+        return 1
+    except sqlite3.Error as exc:
+        LOG.error("error de base de datos: %s", exc)
+        return 1
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        if conn is not None:
+            conn.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
