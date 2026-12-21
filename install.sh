@@ -95,8 +95,13 @@ install_nethogs_if_needed() {
     fi
     log "nethogs no está instalado; intentando instalar la dependencia..."
     if command -v pacman >/dev/null 2>&1; then
-        pacman -S --needed --noconfirm nethogs || \
-            warn "pacman no pudo instalar nethogs (¿sin red? ¿repositorios?). Instalalo manualmente: sudo pacman -S nethogs"
+        # First try with the cached package DB; a 404 on every mirror means
+        # the local DB is stale, so retry after refreshing it with -Sy.
+        if ! pacman -S --needed --noconfirm nethogs; then
+            log "falló con la base de paquetes local; refrescando con -Sy y reintentando..."
+            pacman -Sy --needed --noconfirm nethogs || \
+                warn "pacman no pudo instalar nethogs. Probá manualmente: sudo pacman -Syu nethogs"
+        fi
     elif command -v apt-get >/dev/null 2>&1; then
         DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
         DEBIAN_FRONTEND=noninteractive apt-get install -y nethogs || \
@@ -112,7 +117,7 @@ install_nethogs_if_needed() {
         log "nethogs instalado correctamente."
         return 0
     fi
-    die "nethogs sigue sin estar instalado y es imprescindible: sin él el colector no arranca (el backend eBPF infla los datos y ya no se usa como fallback). Instalá nethogs y volvé a ejecutar ./install.sh"
+    die "nethogs sigue sin estar instalado y es imprescindible: sin él el colector no arranca (el backend eBPF infla los datos y ya no se usa como fallback). Instalá nethogs ('sudo pacman -Syu nethogs') y volvé a ejecutar ./install.sh"
 }
 
 if [[ "$SKIP_DEPS" != "1" ]]; then
