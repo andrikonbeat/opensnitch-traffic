@@ -10,6 +10,7 @@ dialog.  Registered through an action JSON file in
 
 import os
 import sys
+import traceback
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -20,6 +21,41 @@ from PyQt5 import QtGui, QtWidgets
 from opensnitch.plugins import PluginBase, PluginSignal
 
 import traffic_dialog
+
+
+class _NoopView:
+    """Stand-in view used by _get_active_table while the Consumo tab is
+    active, so StatsDialog helpers that expect a SQL table view never crash."""
+
+    def model(self):
+        class _NoopModel:
+            def query(self):
+                class _NoopQuery:
+                    def lastQuery(self):
+                        return ""
+
+                return _NoopQuery()
+
+        return _NoopModel()
+
+    def refresh(self):
+        pass
+
+
+def install_qt_excepthook():
+    """Keep PyQt5 from aborting the whole UI on an uncaught slot exception.
+
+    Since PyQt 5.5 an unhandled Python exception inside a slot makes PyQt
+    call qFatal(), which aborts the process.  Installing a non-default
+    sys.excepthook makes PyQt log the traceback instead of crashing.
+    """
+    try:
+        if sys.excepthook in (sys.__excepthook__, None):
+            def _hook(exc_type, exc_value, exc_tb):
+                traceback.print_exception(exc_type, exc_value, exc_tb)
+            sys.excepthook = _hook
+    except Exception:
+        pass
 
 
 class Traffic(PluginBase):
@@ -39,6 +75,7 @@ class Traffic(PluginBase):
         self._parent = None
         self._dialog = None
         self._tab = None
+        self._tab_index = None
         self.enabled = True
         self.signal_in.connect(self.cb_signal)
 
@@ -81,6 +118,74 @@ class Traffic(PluginBase):
             tab, icon if not icon.isNull() else QtGui.QIcon(), self.BUTTON_TEXT
         )
         self._tab = tab
+        self._tab_index = tab_widget.indexOf(tab)
+        install_qt_excepthook()
+        self._harden_stats_dialog(parent, self._tab_index)
+
+    def _harden_stats_dialog(self, parent, tab_index):
+        """Guard StatsDialog internals that assume a SQL-backed table tab.
+
+        StatsDialog._cb_tab_changed and its auto-refresh path index
+        self.TABLES[<current index>] and would raise KeyError for our extra
+        tab; an uncaught exception inside a Qt slot makes PyQt5 abort the
+        whole UI.  Wrap those entry points so our tab is a safe no-op.
+        """
+        try:
+            orig_tab_changed = getattr(parent, "_cb_tab_changed", None)
+            tab_widget = parent.tabWidget
+            if orig_tab_changed is not None:
+                def safe_tab_changed(index):
+                    if index == tab_index:
+                        try:
+                            parent.comboAction.setVisible(False)
+                        except Exception:
+                            pass
+                        try:
+                            if getattr(parent, "LAST_TAB", None) == parent.TAB_NETSTAT:
+                                parent._unmonitor_node_netstat(
+                                    getattr(parent, "LAST_SELECTED_ITEM", "")
+                                )
+                            elif getattr(parent, "LAST_TAB", None) == parent.TAB_NODES:
+                                parent._unmonitor_deselected_node(
+                                    getattr(parent, "LAST_SELECTED_ITEM", "")
+                                )
+                        except Exception:
+                            pass
+                        parent.LAST_TAB = index
+                        return
+                    try:
+                        orig_tab_changed(index)
+                    except Exception:
+                        pass
+                try:
+                    tab_widget.currentChanged.disconnect(orig_tab_changed)
+                except Exception:
+                    pass
+                tab_widget.currentChanged.connect(safe_tab_changed)
+
+            orig_get_active = getattr(parent, "_get_active_table", None)
+            if orig_get_active is not None:
+                def safe_get_active():
+                    try:
+                        if parent.tabWidget.currentIndex() == tab_index:
+                            return _NoopView()
+                    except Exception:
+                        pass
+                    return orig_get_active()
+                parent._get_active_table = safe_get_active
+
+            orig_refresh_active = getattr(parent, "_refresh_active_table", None)
+            if orig_refresh_active is not None:
+                def safe_refresh_active():
+                    try:
+                        if parent.tabWidget.currentIndex() == tab_index:
+                            return
+                    except Exception:
+                        pass
+                    return orig_refresh_active()
+                parent._refresh_active_table = safe_refresh_active
+        except Exception:
+            pass
 
     def _add_toolbar_button(self, parent):
         if parent.findChild(QtWidgets.QPushButton, "trafficButton") is not None:

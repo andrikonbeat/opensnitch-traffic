@@ -360,6 +360,102 @@ class NodeHelperTest(unittest.TestCase):
 
 
 @unittest.skipUnless(_UI_AVAILABLE, "PyQt5/OpenSnitch not available")
+class PluginTabIntegrationTest(unittest.TestCase):
+    """Reproduces the crash: StatsDialog._cb_tab_changed raises KeyError for
+    unknown tab indexes and PyQt5 aborts the process on uncaught slot
+    exceptions.  The plugin must harden the dialog so switching to Consumo
+    (and the auto-refresh while it is active) never crashes."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def _build_fake_stats_dialog(self):
+        parent = QtWidgets.QDialog()
+        layout = QtWidgets.QVBoxLayout(parent)
+        tab_widget = QtWidgets.QTabWidget(parent)
+        for name in ("Events", "Nodes", "Rules"):
+            tab_widget.addTab(QtWidgets.QWidget(), name)
+        parent.tabWidget = tab_widget
+        layout.addWidget(tab_widget)
+
+        parent.TABLES = {
+            i: {"cmdCleanStats": QtWidgets.QPushButton(parent)}
+            for i in range(tab_widget.count())
+        }
+        parent.LAST_TAB = 0
+        parent.LAST_SELECTED_ITEM = ""
+        parent.TAB_MAIN = 0
+        parent.TAB_NODES = 1
+        parent.TAB_RULES = 2
+        parent.TAB_NETSTAT = 8
+        parent.comboAction = QtWidgets.QPushButton(parent)
+
+        def _cb_tab_changed(index):
+            # Mirrors StatsDialog: raises KeyError for unknown tabs.
+            parent.comboAction.setVisible(index == parent.TAB_MAIN)
+            parent.TABLES[index]["cmdCleanStats"].setVisible(True)
+            parent.LAST_TAB = index
+
+        parent._cb_tab_changed = _cb_tab_changed
+        tab_widget.currentChanged.connect(parent._cb_tab_changed)
+
+        def _refresh_active_table():
+            # Mirrors StatsDialog: KeyError on unknown current index.
+            model = parent._get_active_table().model()
+            _ = model.query().lastQuery()
+
+        def _get_active_table():
+            return parent.TABLES[parent.tabWidget.currentIndex()]["view"]
+
+        parent._refresh_active_table = _refresh_active_table
+        parent._get_active_table = _get_active_table
+        return parent, tab_widget
+
+    def test_switching_to_consumo_tab_does_not_crash(self):
+        parent, tab_widget = self._build_fake_stats_dialog()
+        plugin = traffic_plugin.Traffic({"enabled": True})
+        plugin._parent = parent
+        plugin._add_tab(parent)
+        idx = plugin._tab_index
+        self.assertIsNotNone(idx)
+        self.assertEqual(tab_widget.tabText(idx), "Consumo")
+
+        # Entering the tab must not raise (the KeyError would abort PyQt).
+        tab_widget.setCurrentIndex(idx)
+        self.app.processEvents()
+        self.assertEqual(parent.LAST_TAB, idx)
+
+        # Auto-refresh helpers while our tab is active must be no-ops.
+        parent._refresh_active_table()
+        parent._get_active_table()
+        self.app.processEvents()
+
+        # Leaving the tab restores the normal behavior of other tabs.
+        tab_widget.setCurrentIndex(0)
+        self.app.processEvents()
+        self.assertEqual(parent.LAST_TAB, 0)
+        self.assertTrue(parent.TABLES[0]["cmdCleanStats"].isVisibleTo(parent))
+
+    def test_excepthook_installed_and_logs_instead_of_abort(self):
+        import io
+        import contextlib
+
+        import traffic as plugin_module
+
+        saved = sys.excepthook
+        try:
+            plugin_module.install_qt_excepthook()
+            self.assertIsNot(sys.excepthook, saved)
+            buffer = io.StringIO()
+            with contextlib.redirect_stderr(buffer):
+                sys.excepthook(ValueError, ValueError("boom"), None)
+            self.assertIn("boom", buffer.getvalue())
+        finally:
+            sys.excepthook = saved
+
+
+@unittest.skipUnless(_UI_AVAILABLE, "PyQt5/OpenSnitch not available")
 class PluginConfigureTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
