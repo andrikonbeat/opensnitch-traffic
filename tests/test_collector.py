@@ -58,20 +58,31 @@ class DeltaTrackerTests(unittest.TestCase):
         self.tracker = daemon.NethogsDeltaTracker(exe_resolver=self.resolver)
 
     def test_computes_deltas_and_aggregates(self):
-        events = self.tracker.update(
+        # First snapshot primes the tracker; no events are emitted.
+        self.assertEqual(self.tracker.update(
             [
                 daemon.RawSample("/usr/bin/app", 10, 1000, 100, 200),
+                daemon.RawSample("/usr/bin/app", 11, 1000, 50, 60),
+            ]
+        ), [])
+
+        # Second snapshot yields deltas since the first.
+        events = self.tracker.update(
+            [
+                daemon.RawSample("/usr/bin/app", 10, 1000, 150, 300),
                 daemon.RawSample("/usr/bin/app", 11, 1000, 50, 60),
             ]
         )
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].exe, "/usr/bin/app")
-        self.assertEqual(events[0].tx, 150)
-        self.assertEqual(events[0].rx, 260)
+        self.assertEqual(events[0].tx, 50)
+        self.assertEqual(events[0].rx, 100)
 
+        # Third snapshot yields deltas since the second.  pid 11 is unchanged,
+        # so only pid 10 contributes to the aggregate.
         events = self.tracker.update(
             [
-                daemon.RawSample("/usr/bin/app", 10, 1000, 150, 300),
+                daemon.RawSample("/usr/bin/app", 10, 1000, 200, 400),
                 daemon.RawSample("/usr/bin/app", 11, 1000, 50, 60),
             ]
         )
