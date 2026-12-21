@@ -398,6 +398,16 @@ class TrafficDialog(QtWidgets.QWidget):
             self._busy = False
 
     def _refresh_impl(self, rescan_pids=False):
+        try:
+            self._refresh_impl_inner(rescan_pids=rescan_pids)
+        except Exception as exc:
+            # Never let a refresh error crash OpenSnitch.
+            try:
+                self.status_label.setText("Error al cargar datos: {0}".format(exc))
+            except Exception:
+                pass
+
+    def _refresh_impl_inner(self, rescan_pids=False):
         today = date.today().isoformat()
         start_day, end_day = self._resolve_range()
         mode = self._mode()
@@ -425,30 +435,29 @@ class TrafficDialog(QtWidgets.QWidget):
             range_totals = {"rx_bytes": 0, "tx_bytes": 0, "total_bytes": 0}
             range_rows = []
 
-        try:
-            self._fill_summary(
-                today_totals, month_totals, range_totals, live_totals,
-                start_day, end_day, mode,
+        self._fill_summary(
+            today_totals, month_totals, range_totals, live_totals,
+            start_day, end_day, mode,
+        )
+
+        rows = self._build_rows(range_rows, live, mode)
+        self._rows = rows
+        self._rows_by_exe = {row["exe"]: row for row in rows}
+        self._fill_table(rows, mode)
+        self._refresh_detail(conn=None, rescan_pids=rescan_pids, start_day=start_day, end_day=end_day)
+
+        if db_error is not None:
+            self.status_label.setText(
+                "Sin datos del colector ({0}): {1}".format(self._db_path, db_error)
             )
+        else:
+            self.status_label.setText("Rango: {0} → {1}".format(start_day, end_day))
 
-            rows = self._build_rows(range_rows, live, mode)
-            self._rows = rows
-            self._rows_by_exe = {row["exe"]: row for row in rows}
-            self._fill_table(rows, mode)
-            self._refresh_detail(conn=None, rescan_pids=rescan_pids, start_day=start_day, end_day=end_day)
-
-            if db_error is not None:
-                self.status_label.setText(
-                    "Sin datos del colector ({0}): {1}".format(self._db_path, db_error)
-                )
-            else:
-                self.status_label.setText("Rango: {0} → {1}".format(start_day, end_day))
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except sqlite3.Error:
-                    pass
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
 
     def _fill_summary(self, today_totals, month_totals, range_totals, live_totals,
                       start_day, end_day, mode):
@@ -854,14 +863,29 @@ class TrafficDialog(QtWidgets.QWidget):
     def _on_timer(self):
         if not self.isVisible():
             return
-        self.refresh(rescan_pids=False)
+        try:
+            self.refresh(rescan_pids=False)
+        except Exception:
+            pass
 
     def showEvent(self, event):
-        super().showEvent(event)
-        interval = 2000 if self._mode() == "live" else 15000
-        self._timer.start(interval)
-        QtCore.QTimer.singleShot(0, lambda: self.refresh(rescan_pids=True))
+        try:
+            super().showEvent(event)
+        except Exception:
+            pass
+        try:
+            interval = 2000 if self._mode() == "live" else 15000
+            self._timer.start(interval)
+            QtCore.QTimer.singleShot(0, lambda: self.refresh(rescan_pids=True))
+        except Exception:
+            pass
 
     def hideEvent(self, event):
-        self._timer.stop()
-        super().hideEvent(event)
+        try:
+            self._timer.stop()
+        except Exception:
+            pass
+        try:
+            super().hideEvent(event)
+        except Exception:
+            pass

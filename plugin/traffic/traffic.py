@@ -72,7 +72,10 @@ class Traffic(PluginBase):
         for i in range(tab_widget.count()):
             if tab_widget.tabText(i) == self.BUTTON_TEXT:
                 return
-        tab = traffic_dialog.TrafficDialog(tab_widget, standalone=False)
+        # Create without an explicit parent: addTab() re-parents the widget
+        # to the tabWidget safely. Passing tab_widget as constructor parent
+        # plus addTab() causes a double-parent Qt crash.
+        tab = traffic_dialog.TrafficDialog(None, standalone=False)
         icon = QtGui.QIcon.fromTheme("network-transmit-receive")
         tab_widget.addTab(
             tab, icon if not icon.isNull() else QtGui.QIcon(), self.BUTTON_TEXT
