@@ -1,8 +1,10 @@
 """OpenSnitch UI plugin: per-application traffic monitor ("Consumo").
 
-Adds a visible button to the main OpenSnitch toolbar and an entry in the
-toolbar menu that open the traffic monitor dialog.  Registered through an
-action JSON file in ~/.config/opensnitch/actions/ and the [plugins] list in
+Adds "Consumo" as a tab inside StatsDialog's main tabWidget (next to Events,
+Nodes, Rules, Hosts, ...) and a visible button in the main toolbar plus an
+entry in the toolbar menu that open the traffic monitor as a standalone
+dialog.  Registered through an action JSON file in
+~/.config/opensnitch/actions/ and the [plugins] list in
 ~/.config/opensnitch/settings.conf.
 """
 
@@ -36,6 +38,7 @@ class Traffic(PluginBase):
         self._cfg = cfg or {}
         self._parent = None
         self._dialog = None
+        self._tab = None
         self.enabled = True
         self.signal_in.connect(self.cb_signal)
 
@@ -49,7 +52,7 @@ class Traffic(PluginBase):
             pass
 
     def compile(self):
-        """Nothing to compile: the dialog is built lazily on first open."""
+        """Nothing to compile: the dialog/tab is built lazily on first open."""
         pass
 
     def configure(self, parent):
@@ -58,6 +61,23 @@ class Traffic(PluginBase):
             return
         self._add_toolbar_button(parent)
         self._add_menu_action(parent)
+        self._add_tab(parent)
+
+    def _add_tab(self, parent):
+        """Add "Consumo" as the last tab of StatsDialog's main tabWidget."""
+        tab_widget = getattr(parent, "tabWidget", None)
+        if tab_widget is None:
+            return
+        # Avoid duplicates if configure() is called more than once.
+        for i in range(tab_widget.count()):
+            if tab_widget.tabText(i) == self.BUTTON_TEXT:
+                return
+        tab = traffic_dialog.TrafficDialog(tab_widget, standalone=False)
+        icon = QtGui.QIcon.fromTheme("network-transmit-receive")
+        tab_widget.addTab(
+            tab, icon if not icon.isNull() else QtGui.QIcon(), self.BUTTON_TEXT
+        )
+        self._tab = tab
 
     def _add_toolbar_button(self, parent):
         if parent.findChild(QtWidgets.QPushButton, "trafficButton") is not None:
@@ -65,7 +85,9 @@ class Traffic(PluginBase):
         button = QtWidgets.QPushButton(self.BUTTON_TEXT, parent)
         button.setObjectName("trafficButton")
         button.setFlat(True)
-        button.setToolTip("Consumo de datos por aplicación (tiempo real e historial)")
+        button.setToolTip(
+            "Consumo de datos por aplicación (tiempo real e historial)"
+        )
         icon = QtGui.QIcon.fromTheme("network-transmit-receive")
         if not icon.isNull():
             button.setIcon(icon)
@@ -111,7 +133,9 @@ class Traffic(PluginBase):
 
     def open_dialog(self):
         if self._dialog is None:
-            self._dialog = traffic_dialog.TrafficDialog(self._parent)
+            self._dialog = traffic_dialog.TrafficDialog(
+                self._parent, standalone=True
+            )
             if self._parent is not None:
                 try:
                     self._parent._traffic_dialog = self._dialog

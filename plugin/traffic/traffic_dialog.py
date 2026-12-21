@@ -1,4 +1,8 @@
-"""Qt dialog and OpenSnitch glue for the per-application traffic monitor."""
+"""Qt widget and OpenSnitch glue for the per-application traffic monitor.
+
+Can be used either as a tab inside the StatsDialog ``tabWidget`` or as a
+standalone dialog window (``standalone=True``).
+"""
 
 from __future__ import annotations
 
@@ -179,16 +183,18 @@ class _SummaryCard(QtWidgets.QFrame):
         self.detail_label.setText(detail)
 
 
-class TrafficDialog(QtWidgets.QDialog):
-    """Per-application traffic monitor with block/unblock controls."""
+class TrafficDialog(QtWidgets.QWidget):
+    """Per-application traffic monitor widget.
+
+    When ``standalone`` is true it behaves as a top-level dialog window.
+    Otherwise it is designed to be added as a tab inside StatsDialog's
+    ``tabWidget``.
+    """
 
     _notification_reply = QtCore.pyqtSignal(str, ui_pb2.NotificationReply)
 
-    def __init__(self, parent=None, backend=None, db_path=None):
+    def __init__(self, parent=None, backend=None, db_path=None, standalone=False):
         super().__init__(parent)
-        self.setWindowTitle("Consumo de datos por aplicación")
-        self.resize(980, 680)
-
         self._db_path = db_path or resolve_db_path()
         self._backend = backend or OpenSnitchBackend(self._notification_reply)
         self._records = []
@@ -207,10 +213,13 @@ class TrafficDialog(QtWidgets.QDialog):
         self._build_ui()
         self._apply_mode_widgets()
 
+        if standalone:
+            self.setWindowTitle("Consumo de datos por aplicación")
+            self.resize(980, 680)
+            self.setWindowFlag(QtCore.Qt.WindowContextHelpButtonHint, False)
+
     # ------------------------------------------------------------------ UI
     def _build_ui(self):
-        self.setWindowFlag(QtCore.Qt.WindowContextHelpButtonHint, False)
-
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
 
