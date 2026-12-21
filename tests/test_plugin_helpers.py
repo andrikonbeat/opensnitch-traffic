@@ -11,9 +11,9 @@ PACKAGE = os.path.join(ROOT, "plugin", "traffic")
 if PACKAGE not in sys.path:
     sys.path.insert(0, PACKAGE)
 
-import filters  # noqa: E402
-import procscan  # noqa: E402
-import rules  # noqa: E402
+import traffic_filters as filters  # noqa: E402
+import traffic_procscan as procscan  # noqa: E402
+import traffic_rules as rules  # noqa: E402
 
 
 EXE_FIREFOX = "/usr/lib/firefox/firefox"
