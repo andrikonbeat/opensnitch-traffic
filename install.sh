@@ -90,28 +90,29 @@ fi
 
 install_nethogs_if_needed() {
     if command -v nethogs >/dev/null 2>&1; then
+        log "nethogs encontrado: $(command -v nethogs)"
         return 0
     fi
     log "nethogs no está instalado; intentando instalar la dependencia..."
     if command -v pacman >/dev/null 2>&1; then
-        pacman -S --needed --noconfirm nethogs >/dev/null 2>&1 || true
+        pacman -S --needed --noconfirm nethogs || \
+            warn "pacman no pudo instalar nethogs (¿sin red? ¿repositorios?). Instalalo manualmente: sudo pacman -S nethogs"
     elif command -v apt-get >/dev/null 2>&1; then
-        DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
-        DEBIAN_FRONTEND=noninteractive apt-get install -y nethogs >/dev/null 2>&1 || true
+        DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
+        DEBIAN_FRONTEND=noninteractive apt-get install -y nethogs || \
+            warn "apt-get no pudo instalar nethogs. Instalalo manualmente: sudo apt-get install nethogs"
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y nethogs >/dev/null 2>&1 || true
+        dnf install -y nethogs || warn "dnf no pudo instalar nethogs. Instalalo manualmente: sudo dnf install nethogs"
     elif command -v zypper >/dev/null 2>&1; then
-        zypper --non-interactive install nethogs >/dev/null 2>&1 || true
+        zypper --non-interactive install nethogs || warn "zypper no pudo instalar nethogs."
+    else
+        warn "gestor de paquetes no reconocido; instalá nethogs manualmente."
     fi
     if command -v nethogs >/dev/null 2>&1; then
         log "nethogs instalado correctamente."
         return 0
     fi
-    if "$PYTHON_BIN" -c 'import bcc' >/dev/null 2>&1; then
-        warn "nethogs sigue sin estar disponible; se usará el backend eBPF (python-bcc)."
-        return 0
-    fi
-    die "se necesita nethogs (recomendado) o python-bcc (backend eBPF). Instala nethogs y vuelve a ejecutar ./install.sh"
+    die "nethogs sigue sin estar instalado y es imprescindible: sin él el colector no arranca (el backend eBPF infla los datos y ya no se usa como fallback). Instalá nethogs y volvé a ejecutar ./install.sh"
 }
 
 if [[ "$SKIP_DEPS" != "1" ]]; then

@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "collector"))
@@ -91,20 +92,52 @@ class DeltaTrackerTests(unittest.TestCase):
         self.assertEqual(events[0].rx, 100)
 
     def test_resets_when_totals_decrease(self):
+        # A backwards counter means nethogs restarted or the key was reused:
+        # the tracker re-seeds and emits nothing (never counts the reset
+        # value in full).
         self.tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 100, 200)])
-        events = self.tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 10, 20)])
+        self.assertEqual(
+            self.tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 10, 20)]),
+            [],
+        )
+        events = self.tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 20, 40)])
         self.assertEqual(events[0].tx, 10)
         self.assertEqual(events[0].rx, 20)
 
-    def test_drops_absent_processes(self):
+    def test_reappearing_process_is_not_double_counted(self):
+        # Process accumulates 100/200 while active...
         self.tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 100, 200)])
-        self.assertEqual(
-            self.tracker.update([daemon.RawSample("/usr/bin/other", 20, 1000, 1, 1)])[0].exe,
-            "/usr/bin/other",
-        )
-        events = self.tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 5, 5)])
-        self.assertEqual(events[0].tx, 5)
-        self.assertEqual(events[0].rx, 5)
+        self.tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 150, 250)])
+        # ...then goes idle and nethogs stops listing it...
+        self.assertEqual(self.tracker.update([daemon.RawSample("/usr/bin/app", 20, 1000, 1, 1)]), [])
+        # ...and comes back with its cumulative history intact: the history
+        # must NOT be re-counted, only new bytes since then.
+        events = self.tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 200, 300)])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].tx, 50)
+        self.assertEqual(events[0].rx, 50)
+
+    def test_reappearing_idle_process_counts_only_new_bytes(self):
+        self.tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 100, 200)])
+        # Process goes idle for several snapshots.
+        for _ in range(3):
+            self.tracker.update([daemon.RawSample("/usr/bin/other", 20, 1000, 1, 1)])
+        # Process is listed again with the same cumulative value (no new
+        # traffic yet): nothing must be emitted.
+        self.assertEqual(self.tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 100, 200)]), [])
+        events = self.tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 110, 210)])
+        self.assertEqual(events[0].tx, 10)
+        self.assertEqual(events[0].rx, 10)
+
+    def test_auto_backend_requires_nethogs(self):
+        with mock.patch.object(daemon.shutil, "which", return_value=None):
+            with self.assertRaises(daemon.BackendError):
+                daemon.make_backend("auto")
+
+    def test_auto_backend_uses_nethogs_when_available(self):
+        with mock.patch.object(daemon.shutil, "which", return_value="/usr/bin/nethogs"):
+            backend = daemon.make_backend("auto")
+        self.assertIsInstance(backend, daemon.NethogsBackend)
 
     def test_ignores_pid_zero(self):
         self.assertEqual(

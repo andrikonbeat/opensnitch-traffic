@@ -145,33 +145,38 @@ class NethogsTraceParser:
 class NethogsDeltaTracker:
     """Convert cumulative nethogs totals into per-interval delta events.
 
-    nethogs reports cumulative totals since it started.  The first snapshot is
-    only used to initialise the tracker and never emitted as an event, so the
-    accumulated traffic from before the collector started is not counted as a
-    single giant delta.
+    nethogs reports cumulative totals since it started, and it only lists a
+    process while it has recent activity.  The tracker therefore follows a
+    strict per-process policy to never double count:
+
+    - First time a (pid, uid, name) key is seen: seed the tracker with the
+      cumulative value and emit nothing.  That history was either already
+      counted in earlier intervals or predates the collector.
+    - Value went backwards (counter reset / new process reusing the same
+      key): re-seed and emit nothing.
+    - Processes that disappear from a snapshot keep their last seen value,
+      so when they reappear their cumulative history is not re-counted.
     """
 
     def __init__(self, exe_resolver=None):
         self._prev = {}
         self._resolver = exe_resolver or resolve_exe
-        self._initialized = False
 
     def update(self, samples):
-        current_keys = set()
         aggregated = {}
         for sample in samples:
             if sample.pid <= 0:
                 continue
             key = (sample.pid, sample.uid, sample.name)
-            current_keys.add(key)
             rx = max(int(sample.rx), 0)
             tx = max(int(sample.tx), 0)
             previous = self._prev.get(key)
             if previous is None or rx < previous[0] or tx < previous[1]:
-                delta_rx, delta_tx = rx, tx
-            else:
-                delta_rx = rx - previous[0]
-                delta_tx = tx - previous[1]
+                # Never seen before, or the counter was reset: seed only.
+                self._prev[key] = (rx, tx)
+                continue
+            delta_rx = rx - previous[0]
+            delta_tx = tx - previous[1]
             self._prev[key] = (rx, tx)
             if delta_rx <= 0 and delta_tx <= 0:
                 continue
@@ -182,15 +187,9 @@ class NethogsDeltaTracker:
             acc[0] += delta_rx
             acc[1] += delta_tx
 
-        for key in list(self._prev.keys()):
-            if key not in current_keys:
-                del self._prev[key]
-
-        if not self._initialized:
-            # Prime the tracker with the first snapshot; emit real deltas only
-            # from the second snapshot onwards.
-            self._initialized = True
-            return []
+        # NOTE: keys absent from this snapshot are intentionally kept in
+        # self._prev so their accumulated history is not counted again when
+        # nethogs lists the process again.
 
         return [
             Event(exe=key[0], comm=key[1], uid=key[2], rx=values[0], tx=values[1])
@@ -428,12 +427,19 @@ def make_backend(name, interval=1, devices=None, nethogs_bin="nethogs"):
     if name == "nethogs":
         return NethogsBackend(interval=interval, devices=devices, binary=nethogs_bin)
     if name == "ebpf":
+        # Experimental: silently falls back to per-process accounting without
+        # loopback filtering and with known double-counting issues.  Only use
+        # it explicitly with --backend ebpf.
         return EbpfBackend(interval=interval)
     if name == "auto":
         if shutil.which(nethogs_bin):
             return NethogsBackend(interval=interval, devices=devices, binary=nethogs_bin)
-        LOG.warning("nethogs no encontrado; usando backend eBPF")
-        return EbpfBackend(interval=interval)
+        raise BackendError(
+            "nethogs no está instalado; el backend eBPF cuenta también el "
+            "tráfico de loopback y duplica bytes, así que no se usa como "
+            "fallback. Instalá nethogs (p. ej. 'sudo pacman -S nethogs') y "
+            "reiniciá opensnitch-trafficd."
+        )
     raise ValueError("backend desconocido: {0}".format(name))
 
 
