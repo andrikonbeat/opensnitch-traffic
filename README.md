@@ -30,8 +30,9 @@ reglas del perfil.
   defecto, backend eBPF/BCC opcional. Mide bytes TX/RX por ejecutable y
   persiste en SQLite (`/var/lib/opensnitch-traffic/usage.sqlite`).
 - Librería compartida `common/opensnitch_traffic`: esquema SQLite y consultas.
-- Plugin PyQt5 `plugin/traffic/`: tipo `main-dialog`, acción JSON
-  `traffic` + botón "Consumo" en la toolbar y entrada de menú de OpenSnitch.
+- Plugin PyQt5 `plugin/traffic/`: tipo `main-dialog`, acción JSON `traffic`.
+  Se integra como una pestaña **"Consumo"** en la ventana principal de OpenSnitch
+  (junto a Events, Nodes, Rules, Hosts, ...).
 - Las reglas de bloqueo se envían al daemon vía notificaciones OpenSnitch
   (`CHANGE_RULE`/`DELETE_RULE`) y se persisten bajo `/etc/opensnitchd/rules`.
 
@@ -54,17 +55,18 @@ el plugin a `/usr/lib/python3.14/site-packages/opensnitch/plugins/traffic/`,
 registra la acción JSON y el plugin en `~/.config/opensnitch/settings.conf`,
 instala la unidad systemd y arranca el servicio.
 
-Reinicia `opensnitch-ui` para ver el botón **Consumo** en la barra de herramientas
-y en el menú de acciones.
+Reinicia `opensnitch-ui` para ver la pestaña **Consumo** en la ventana principal.
 
 ## Uso
 
-1. Abre OpenSnitch y pulsa **Consumo** (botón de la toolbar o menú de acciones).
+1. Abre OpenSnitch y ve a la pestaña **Consumo** (junto a Events, Nodes, Rules...).
 2. Selecciona **Tiempo real**, **Hoy**, **Mes**, **Ayer** o **Personalizado** con
    dos fechas.
 3. En la tabla de aplicaciones, pulsa la celda **Acción** de una fila para
-   bloquear, permitir o desbloquear esa aplicación.
-4. Selecciona una aplicación para ver su desglose diario y los PIDs activos.
+   bloquear, permitir o desbloquear esa aplicación (o usa los botones
+   **Bloquear/Permitir** y **Ver reglas** debajo de la tabla).
+4. Las columnas se redimensionan arrastrando el borde del encabezado; no se
+   auto-ajustan mientras cambian los datos en tiempo real.
 
 Las reglas creadas se aplican solo a **conexiones nuevas**; las abiertas no se
 cortan hasta que se cierren.

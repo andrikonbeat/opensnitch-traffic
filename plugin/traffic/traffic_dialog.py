@@ -28,7 +28,6 @@ for _candidate in (
         break
 
 import traffic_filters as filters  # noqa: E402
-import traffic_procscan as procscan  # noqa: E402
 import traffic_rules as rule_helpers  # noqa: E402
 
 from opensnitch_traffic import db as traffic_db  # noqa: E402
@@ -54,8 +53,6 @@ HEADERS = [
     "Estado",
     "Acción",
 ]
-
-DETAIL_HEADERS = ["Fecha", "Descarga", "Subida", "Total"]
 
 MODE_ORDER = ("live", "today", "yesterday", "month", "custom")
 
@@ -163,9 +160,13 @@ class _SummaryCard(QtWidgets.QFrame):
     def __init__(self, title, parent=None):
         super().__init__(parent)
         self.setFrameShape(QtWidgets.QFrame.StyledPanel)
+        # Prevent the card from expanding vertically in the grid layout.
+        self.setSizePolicy(
+            QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed
+        )
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(10, 6, 10, 6)
-        layout.setSpacing(2)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(1)
         self.title_label = QtWidgets.QLabel(title, self)
         font = self.title_label.font()
         font.setBold(True)
@@ -200,7 +201,6 @@ class TrafficDialog(QtWidgets.QWidget):
         self._records = []
         self._rows = []
         self._rows_by_exe = {}
-        self._pids_cache = {}
         self._selected_exe = None
         self._busy = False
         self._missing_db_notified = False
@@ -224,6 +224,7 @@ class TrafficDialog(QtWidgets.QWidget):
         root.setContentsMargins(10, 10, 10, 10)
 
         cards = QtWidgets.QGridLayout()
+        cards.setSpacing(6)
         self.card_today = _SummaryCard("Hoy", self)
         self.card_month = _SummaryCard("Mes actual", self)
         self.card_range = _SummaryCard("Rango seleccionado", self)
@@ -285,80 +286,49 @@ class TrafficDialog(QtWidgets.QWidget):
         self.table.cellClicked.connect(self._on_cell_clicked)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         header = self.table.horizontalHeader()
+        # COL_APP stretches to fill leftover width; the remaining columns are
+        # Interactive so the user can drag their borders to any width and they
+        # will NOT auto-resize as real-time data changes (which caused the
+        # table to "jump").  Initial widths keep them readable out of the box.
         header.setSectionResizeMode(COL_APP, QtWidgets.QHeaderView.Stretch)
+        initial_widths = {
+            COL_DOWN: 110,
+            COL_UP: 110,
+            COL_TOTAL: 110,
+            COL_RATE: 150,
+            COL_STATE: 140,
+            COL_ACTION: 110,
+        }
         for col in range(1, len(HEADERS)):
-            header.setSectionResizeMode(col, QtWidgets.QHeaderView.ResizeToContents)
+            header.setSectionResizeMode(col, QtWidgets.QHeaderView.Interactive)
+            self.table.setColumnWidth(col, initial_widths.get(col, 110))
+        header.setStretchLastSection(False)
         self.table.horizontalHeaderItem(COL_ACTION).setToolTip(
             "Haz clic en la celda de acción para bloquear, permitir o desbloquear la aplicación"
         )
         splitter.addWidget(self.table)
 
+        # Action buttons for the selected application.  The per-day breakdown
+        # and exe/PIDs detail were removed: they duplicated the main table or
+        # added little value, and the critical-process warning is already
+        # shown in the block/unblock confirmation dialog.
         detail = QtWidgets.QWidget(self)
-        detail_layout = QtWidgets.QVBoxLayout(detail)
+        detail_layout = QtWidgets.QHBoxLayout(detail)
         detail_layout.setContentsMargins(0, 6, 0, 0)
 
-        # Collapsible detail section (collapsed by default)
-        detail_header = QtWidgets.QHBoxLayout()
-        self.detail_toggle = QtWidgets.QToolButton(self)
-        self.detail_toggle.setText("Ver detalle")
-        self.detail_toggle.setCheckable(True)
-        self.detail_toggle.setChecked(False)  # Collapsed by default
-        self.detail_toggle.setArrowType(QtCore.Qt.RightArrow)
-        self.detail_toggle.clicked.connect(self._on_detail_toggle)
-        detail_header.addWidget(self.detail_toggle)
-        detail_header.addStretch(1)
-        detail_layout.addLayout(detail_header)
-
-        self.detail_content = QtWidgets.QWidget(self)
-        self.detail_content.setVisible(False)  # Hidden by default
-        content_layout = QtWidgets.QVBoxLayout(self.detail_content)
-        content_layout.setContentsMargins(20, 4, 0, 4)
-        content_layout.setSpacing(4)
-
-        self.detail_exe = QtWidgets.QLabel("", self)
-        self.detail_exe.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        self.detail_exe.setWordWrap(True)
-        content_layout.addWidget(self.detail_exe)
-
-        self.detail_meta = QtWidgets.QLabel("", self)
-        self.detail_meta.setWordWrap(True)
-        self.detail_meta.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        content_layout.addWidget(self.detail_meta)
-
-        self.warning_label = QtWidgets.QLabel("", self)
-        self.warning_label.setWordWrap(True)
-        self.warning_label.setStyleSheet("color: #b26a00; font-weight: bold;")
-        self.warning_label.setVisible(False)
-        content_layout.addWidget(self.warning_label)
-
-        self.daily_table = QtWidgets.QTableWidget(self)
-        self.daily_table.setColumnCount(len(DETAIL_HEADERS))
-        self.daily_table.setHorizontalHeaderLabels(DETAIL_HEADERS)
-        self.daily_table.verticalHeader().setVisible(False)
-        self.daily_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.daily_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.daily_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
-        self.daily_table.setMaximumHeight(140)
-        content_layout.addWidget(self.daily_table)
-
-        detail_layout.addWidget(self.detail_content)
-
-        # Action buttons (always visible, outside the collapsible section)
-        buttons = QtWidgets.QHBoxLayout()
-        self.primary_button = QtWidgets.QPushButton("Acción", self)
+        self.primary_button = QtWidgets.QPushButton("Acción", detail)
         self.primary_button.setEnabled(False)
         self.primary_button.clicked.connect(self._on_primary_clicked)
-        buttons.addWidget(self.primary_button)
-        self.rules_button = QtWidgets.QPushButton("Ver reglas", self)
+        detail_layout.addWidget(self.primary_button)
+        self.rules_button = QtWidgets.QPushButton("Ver reglas", detail)
         self.rules_button.setEnabled(False)
         self.rules_button.clicked.connect(self._on_view_rules_clicked)
-        buttons.addWidget(self.rules_button)
-        buttons.addStretch(1)
-        detail_layout.addLayout(buttons)
+        detail_layout.addWidget(self.rules_button)
+        detail_layout.addStretch(1)
 
         splitter.addWidget(detail)
         splitter.setStretchFactor(0, 4)
-        splitter.setStretchFactor(1, 2)
+        splitter.setStretchFactor(1, 0)
 
     # -------------------------------------------------------------- helpers
     def _mode(self):
@@ -634,86 +604,28 @@ class TrafficDialog(QtWidgets.QWidget):
             return app_item.data(QtCore.Qt.UserRole)
         return None
 
-    def _refresh_detail(self, conn, rescan_pids=False, start_day=None, end_day=None):
+    def _refresh_detail(self, conn=None, rescan_pids=False, start_day=None, end_day=None):
+        """Enable/configure the action buttons for the selected application.
+
+        The per-day breakdown, exe path and PIDs were removed from the UI;
+        they duplicated the main table or added little value.  The
+        critical-process warning is shown in the block/unblock confirmation
+        dialog instead.
+        """
         exe = self._selected_exe
         if not exe or exe not in self._rows_by_exe:
-            self.detail_exe.setText("")
-            self.detail_meta.setText("")
-            self.warning_label.setVisible(False)
-            self.daily_table.setRowCount(0)
             self.primary_button.setEnabled(False)
             self.rules_button.setEnabled(False)
             return
 
         row = self._rows_by_exe[exe]
         state = row["state"]
-        if start_day is None or end_day is None:
-            start_day, end_day = self._resolve_range()
-
-        # The table row already shows name/state/totals, so this section only
-        # holds information that is not visible elsewhere: full executable
-        # path, PIDs, matched rules and the per-day breakdown.
-        self.detail_exe.setText(exe)
-        pids = self._pids_cache.get(exe)
-        if pids is None or rescan_pids:
-            pids = procscan.find_pids_for_exe(exe)
-            self._pids_cache[exe] = pids
         matched = rule_helpers.matching_rules(exe, self._records)
-        meta_parts = [
-            "PID(s): {0}".format(", ".join(str(pid) for pid in pids) if pids else "no está en ejecución"),
-            "Reglas coincidentes: {0}".format(len(matched)),
-        ]
-        if state.allow_rule:
-            meta_parts.append("Regla de permiso: {0}".format(state.allow_rule))
-        if state.ui_deny:
-            meta_parts.append("Regla de bloqueo: {0}".format(state.ui_deny))
-        self.detail_meta.setText("  ·  ".join(meta_parts))
-
-        warning = rule_helpers.critical_warning(exe, row["comm"])
-        if warning:
-            self.warning_label.setText("⚠ Atención: " + warning + ".")
-            self.warning_label.setVisible(True)
-        else:
-            self.warning_label.setVisible(False)
-
-        self._fill_daily(exe, start_day, end_day)
 
         action = state.primary_action
         self.primary_button.setText(rule_helpers.ACTION_LABELS[action])
         self.primary_button.setEnabled(True)
         self.rules_button.setEnabled(bool(matched))
-
-    def _fill_daily(self, exe, start_day, end_day):
-        self.daily_table.setRowCount(0)
-        rows = []
-        conn = None
-        try:
-            conn = self._connect_db()
-            rows = traffic_db.query_app_daily(conn, exe, start_day, end_day)
-        except (sqlite3.Error, OSError):
-            rows = []
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except sqlite3.Error:
-                    pass
-        self.daily_table.setRowCount(len(rows))
-        for row_index, item in enumerate(rows):
-            self.daily_table.setItem(row_index, 0, QtWidgets.QTableWidgetItem(item["day"]))
-            for col, key in ((1, "rx_bytes"), (2, "tx_bytes"), (3, "total_bytes")):
-                cell = QtWidgets.QTableWidgetItem(traffic_db.format_bytes(item[key]))
-                cell.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                self.daily_table.setItem(row_index, col, cell)
-
-    # -------------------------------------------------------------- actions
-    def _on_detail_toggle(self):
-        """Toggle the collapsible detail section."""
-        expanded = self.detail_toggle.isChecked()
-        self.detail_toggle.setArrowType(
-            QtCore.Qt.DownArrow if expanded else QtCore.Qt.RightArrow
-        )
-        self.detail_content.setVisible(expanded)
 
     def _apply_action(self, exe, action, state):
         """Create or delete the rule for ``action``; returns (ok, message, changed)."""

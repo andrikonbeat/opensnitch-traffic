@@ -157,7 +157,7 @@ class TrafficDialogSmokeTest(unittest.TestCase):
         self.assertIn("KiB", self.dialog.card_today.value_label.text())
         self.assertIn("/s", self.dialog.card_live.value_label.text())
 
-    def test_selection_populates_detail_and_daily_breakdown(self):
+    def test_selection_enables_primary_button(self):
         self.dialog.refresh(rescan_pids=True)
         exe_by_row = {
             self.dialog.table.item(r, traffic_dialog.COL_APP).data(
@@ -167,28 +167,33 @@ class TrafficDialogSmokeTest(unittest.TestCase):
         }
         self.dialog.table.selectRow(exe_by_row[EXE_FIREFOX])
         self.app.processEvents()
-        self.assertIn(EXE_FIREFOX, self.dialog.detail_exe.text())
-        # The section only holds non-redundant info now (exe path, PIDs,
-        # matched rules); the state label is already shown in the table.
-        self.assertNotIn("Estado:", self.dialog.detail_meta.text())
-        self.assertIn("PID(s):", self.dialog.detail_meta.text())
+        # firefox is blocked by profile -> primary action is "Permitir"
         self.assertEqual(self.dialog.primary_button.text(), "Permitir")
-        self.assertEqual(self.dialog.daily_table.rowCount(), 1)
+        self.assertTrue(self.dialog.primary_button.isEnabled())
 
-    def test_detail_section_collapsed_by_default(self):
+    def test_rules_button_enabled_only_with_matching_rules(self):
         self.dialog.refresh(rescan_pids=True)
-        self.assertFalse(self.dialog.detail_content.isVisibleTo(self.dialog))
-        self.assertFalse(self.dialog.detail_toggle.isChecked())
+        exe_by_row = {
+            self.dialog.table.item(r, traffic_dialog.COL_APP).data(
+                traffic_dialog.QtCore.Qt.UserRole
+            ): r
+            for r in range(self.dialog.table.rowCount())
+        }
+        # ghostty has the "100-allow-ghostty" rule -> rules button enabled
+        self.dialog.table.selectRow(exe_by_row[EXE_GHOSTTY])
+        self.app.processEvents()
+        self.assertTrue(self.dialog.rules_button.isEnabled())
+        # firefox has no matching rule -> rules button disabled
+        self.dialog.table.selectRow(exe_by_row[EXE_FIREFOX])
+        self.app.processEvents()
+        self.assertFalse(self.dialog.rules_button.isEnabled())
 
-    def test_detail_toggle_expands_section(self):
+    def test_no_selection_disables_action_buttons(self):
         self.dialog.refresh(rescan_pids=True)
-        self.assertFalse(self.dialog.detail_content.isVisibleTo(self.dialog))
-        self.dialog.detail_toggle.setChecked(True)
-        self.dialog._on_detail_toggle()
-        self.assertTrue(self.dialog.detail_content.isVisibleTo(self.dialog))
-        self.dialog.detail_toggle.setChecked(False)
-        self.dialog._on_detail_toggle()
-        self.assertFalse(self.dialog.detail_content.isVisibleTo(self.dialog))
+        self.dialog.table.clearSelection()
+        self.app.processEvents()
+        self.assertFalse(self.dialog.primary_button.isEnabled())
+        self.assertFalse(self.dialog.rules_button.isEnabled())
 
     def test_apply_action_block_creates_deny_and_removes_allow(self):
         self.backend._records.append(
@@ -293,7 +298,7 @@ class TrafficDialogSmokeTest(unittest.TestCase):
             dialog.close()
             dialog.deleteLater()
 
-    def test_critical_process_warning_shown_in_detail(self):
+    def test_critical_process_warning_in_confirmation(self):
         conn = traffic_db.connect(self.db_path)
         traffic_db.Store(conn).record_events(
             [SimpleNamespace(exe="/usr/bin/opensnitchd", comm="opensnitchd", uid=0, rx=1024, tx=0)],
@@ -309,9 +314,18 @@ class TrafficDialogSmokeTest(unittest.TestCase):
             for r in range(self.dialog.table.rowCount())
         }
         self.assertIn("/usr/bin/opensnitchd", exe_by_row)
-        self.dialog.table.selectRow(exe_by_row["/usr/bin/opensnitchd"])
-        self.app.processEvents()
-        self.assertIn("proceso crítico", self.dialog.warning_label.text())
+        # The inline warning label was removed; the critical-process warning
+        # is now surfaced in the block/unblock confirmation dialog instead.
+        captured = {}
+
+        def fake_confirm(title, text):
+            captured["text"] = text
+            return False  # decline so no rule is actually applied
+
+        self.dialog._confirm = fake_confirm
+        changed = self.dialog.request_action("/usr/bin/opensnitchd", rule_helpers.ACTION_BLOCK)
+        self.assertFalse(changed)
+        self.assertIn("proceso crítico", captured.get("text", ""))
 
     def test_context_menu_and_rules_dialog_do_not_crash(self):
         self.dialog.refresh(rescan_pids=True)
@@ -479,7 +493,9 @@ class PluginConfigureTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
-    def test_configure_adds_button_and_menu_entry(self):
+    def test_configure_does_not_add_floating_button_or_menu(self):
+        # The standalone toolbar button and menu entry were removed; the
+        # plugin now integrates only as a tab.  Verify neither is recreated.
         parent = QtWidgets.QDialog()
         layout = QtWidgets.QHBoxLayout(parent)
         layout.setObjectName("horizontalLayout_10")
@@ -497,11 +513,9 @@ class PluginConfigureTest(unittest.TestCase):
         plugin.configure(parent)  # idempotent
 
         button = parent.findChild(QtWidgets.QPushButton, "trafficButton")
-        self.assertIsNotNone(button)
-        self.assertEqual(button.text(), "Consumo")
+        self.assertIsNone(button)
         texts = [action.text() for action in menu.actions()]
-        self.assertEqual(texts.count("Consumo"), 1)
-        self.assertLess(texts.index("Consumo"), texts.index("Quit"))
+        self.assertNotIn("Consumo", texts)
         parent.close()
         parent.deleteLater()
 
