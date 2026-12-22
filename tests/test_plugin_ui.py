@@ -167,10 +167,28 @@ class TrafficDialogSmokeTest(unittest.TestCase):
         }
         self.dialog.table.selectRow(exe_by_row[EXE_FIREFOX])
         self.app.processEvents()
-        self.assertIn(EXE_FIREFOX, self.dialog.detail_title.text())
-        self.assertIn("Estado: Bloqueada (perfil)", self.dialog.detail_meta.text())
+        self.assertIn(EXE_FIREFOX, self.dialog.detail_exe.text())
+        # The section only holds non-redundant info now (exe path, PIDs,
+        # matched rules); the state label is already shown in the table.
+        self.assertNotIn("Estado:", self.dialog.detail_meta.text())
+        self.assertIn("PID(s):", self.dialog.detail_meta.text())
         self.assertEqual(self.dialog.primary_button.text(), "Permitir")
         self.assertEqual(self.dialog.daily_table.rowCount(), 1)
+
+    def test_detail_section_collapsed_by_default(self):
+        self.dialog.refresh(rescan_pids=True)
+        self.assertFalse(self.dialog.detail_content.isVisibleTo(self.dialog))
+        self.assertFalse(self.dialog.detail_toggle.isChecked())
+
+    def test_detail_toggle_expands_section(self):
+        self.dialog.refresh(rescan_pids=True)
+        self.assertFalse(self.dialog.detail_content.isVisibleTo(self.dialog))
+        self.dialog.detail_toggle.setChecked(True)
+        self.dialog._on_detail_toggle()
+        self.assertTrue(self.dialog.detail_content.isVisibleTo(self.dialog))
+        self.dialog.detail_toggle.setChecked(False)
+        self.dialog._on_detail_toggle()
+        self.assertFalse(self.dialog.detail_content.isVisibleTo(self.dialog))
 
     def test_apply_action_block_creates_deny_and_removes_allow(self):
         self.backend._records.append(

@@ -297,23 +297,39 @@ class TrafficDialog(QtWidgets.QWidget):
         detail_layout = QtWidgets.QVBoxLayout(detail)
         detail_layout.setContentsMargins(0, 6, 0, 0)
 
-        self.detail_title = QtWidgets.QLabel("Selecciona una aplicación para ver el detalle", self)
-        title_font = self.detail_title.font()
-        title_font.setBold(True)
-        self.detail_title.setFont(title_font)
-        self.detail_title.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        detail_layout.addWidget(self.detail_title)
+        # Collapsible detail section (collapsed by default)
+        detail_header = QtWidgets.QHBoxLayout()
+        self.detail_toggle = QtWidgets.QToolButton(self)
+        self.detail_toggle.setText("Ver detalle")
+        self.detail_toggle.setCheckable(True)
+        self.detail_toggle.setChecked(False)  # Collapsed by default
+        self.detail_toggle.setArrowType(QtCore.Qt.RightArrow)
+        self.detail_toggle.clicked.connect(self._on_detail_toggle)
+        detail_header.addWidget(self.detail_toggle)
+        detail_header.addStretch(1)
+        detail_layout.addLayout(detail_header)
+
+        self.detail_content = QtWidgets.QWidget(self)
+        self.detail_content.setVisible(False)  # Hidden by default
+        content_layout = QtWidgets.QVBoxLayout(self.detail_content)
+        content_layout.setContentsMargins(20, 4, 0, 4)
+        content_layout.setSpacing(4)
+
+        self.detail_exe = QtWidgets.QLabel("", self)
+        self.detail_exe.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.detail_exe.setWordWrap(True)
+        content_layout.addWidget(self.detail_exe)
 
         self.detail_meta = QtWidgets.QLabel("", self)
         self.detail_meta.setWordWrap(True)
         self.detail_meta.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        detail_layout.addWidget(self.detail_meta)
+        content_layout.addWidget(self.detail_meta)
 
         self.warning_label = QtWidgets.QLabel("", self)
         self.warning_label.setWordWrap(True)
         self.warning_label.setStyleSheet("color: #b26a00; font-weight: bold;")
         self.warning_label.setVisible(False)
-        detail_layout.addWidget(self.warning_label)
+        content_layout.addWidget(self.warning_label)
 
         self.daily_table = QtWidgets.QTableWidget(self)
         self.daily_table.setColumnCount(len(DETAIL_HEADERS))
@@ -323,8 +339,11 @@ class TrafficDialog(QtWidgets.QWidget):
         self.daily_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.daily_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.daily_table.setMaximumHeight(140)
-        detail_layout.addWidget(self.daily_table)
+        content_layout.addWidget(self.daily_table)
 
+        detail_layout.addWidget(self.detail_content)
+
+        # Action buttons (always visible, outside the collapsible section)
         buttons = QtWidgets.QHBoxLayout()
         self.primary_button = QtWidgets.QPushButton("Acción", self)
         self.primary_button.setEnabled(False)
@@ -618,7 +637,7 @@ class TrafficDialog(QtWidgets.QWidget):
     def _refresh_detail(self, conn, rescan_pids=False, start_day=None, end_day=None):
         exe = self._selected_exe
         if not exe or exe not in self._rows_by_exe:
-            self.detail_title.setText("Selecciona una aplicación para ver el detalle")
+            self.detail_exe.setText("")
             self.detail_meta.setText("")
             self.warning_label.setVisible(False)
             self.daily_table.setRowCount(0)
@@ -631,14 +650,16 @@ class TrafficDialog(QtWidgets.QWidget):
         if start_day is None or end_day is None:
             start_day, end_day = self._resolve_range()
 
-        self.detail_title.setText("{0} — {1}".format(row["comm"], exe))
+        # The table row already shows name/state/totals, so this section only
+        # holds information that is not visible elsewhere: full executable
+        # path, PIDs, matched rules and the per-day breakdown.
+        self.detail_exe.setText(exe)
         pids = self._pids_cache.get(exe)
         if pids is None or rescan_pids:
             pids = procscan.find_pids_for_exe(exe)
             self._pids_cache[exe] = pids
         matched = rule_helpers.matching_rules(exe, self._records)
         meta_parts = [
-            "Estado: {0}".format(state.label),
             "PID(s): {0}".format(", ".join(str(pid) for pid in pids) if pids else "no está en ejecución"),
             "Reglas coincidentes: {0}".format(len(matched)),
         ]
@@ -686,6 +707,14 @@ class TrafficDialog(QtWidgets.QWidget):
                 self.daily_table.setItem(row_index, col, cell)
 
     # -------------------------------------------------------------- actions
+    def _on_detail_toggle(self):
+        """Toggle the collapsible detail section."""
+        expanded = self.detail_toggle.isChecked()
+        self.detail_toggle.setArrowType(
+            QtCore.Qt.DownArrow if expanded else QtCore.Qt.RightArrow
+        )
+        self.detail_content.setVisible(expanded)
+
     def _apply_action(self, exe, action, state):
         """Create or delete the rule for ``action``; returns (ok, message, changed)."""
         if action == rule_helpers.ACTION_BLOCK:
