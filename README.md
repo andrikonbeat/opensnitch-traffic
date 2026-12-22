@@ -107,6 +107,14 @@ y las reglas van a `/etc/opensnitchd/rules`.
 
 ## Notas
 
+- **Atribución de VPN**: el tráfico que una app manda por un túnel VPN de
+  espacio de usuario (OpenVPN, Windscribe, ProtonVPN...) se cuenta dos veces
+  por nethogs: en la app (payload sobre `tun0`) y en el proceso VPN (los
+  mismos bytes encriptados). El colector resta el payload medido en los
+  contadores del kernel de las interfaces `tun*`/`tap*` del proceso VPN, de
+  modo que la VPN muestra solo su consumo propio (encapsulación, keepalives,
+  control). Configurable con `--vpn-processes` (por defecto
+  `openvpn,windscribe,protonvpn`) o desactivable con `--no-vpn-adjust`.
 - El perfil deny-by-default previo se preserva intacto: este complemento solo
   añade sus propias reglas `050-ui-deny-*`/`060-ui-allow-*`, ordenadas antes de
   las reglas del perfil y de `900-deny-all`.

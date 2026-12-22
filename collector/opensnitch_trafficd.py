@@ -37,6 +37,11 @@ LOG = logging.getLogger("opensnitch-trafficd")
 
 DEFAULT_DB = "/var/lib/opensnitch-traffic/usage.sqlite"
 
+# Userspace VPN clients whose outer (encrypted) socket double counts the
+# payload that also travels through the tun/tap interface.  Their events are
+# adjusted so they only report their own overhead.
+DEFAULT_VPN_PROCESSES = ("openvpn", "windscribe", "protonvpn")
+
 
 class BackendError(RuntimeError):
     """Raised when the traffic capture backend cannot run."""
@@ -443,16 +448,100 @@ def make_backend(name, interval=1, devices=None, nethogs_bin="nethogs"):
     raise ValueError("backend desconocido: {0}".format(name))
 
 
+class VpnTunnelAdjuster:
+    """Subtract tun/tap payload bytes from userspace VPN client processes.
+
+    Traffic sent through a userspace VPN tunnel is counted twice by nethogs:
+    once on the application's socket on the tun interface (the payload) and
+    once on the VPN client's outer socket (the encrypted form of the same
+    bytes).  The kernel tun/tap interface counters equal the payload bytes,
+    so subtracting their per-interval delta from the VPN process leaves only
+    the VPN's own overhead (encapsulation, keepalives, control traffic).
+    """
+
+    def __init__(self, processes=DEFAULT_VPN_PROCESSES):
+        self.patterns = tuple(
+            p.strip().lower() for p in (processes or ()) if p and p.strip()
+        )
+        self._prev = {}
+
+    @staticmethod
+    def _tun_counters():
+        """Return {iface: (rx_bytes, tx_bytes)} for every tun*/tap* link."""
+        counters = {}
+        try:
+            names = os.listdir("/sys/class/net")
+        except OSError:
+            return counters
+        for name in names:
+            if not (name.startswith("tun") or name.startswith("tap")):
+                continue
+            try:
+                with open("/sys/class/net/{0}/statistics/rx_bytes".format(name)) as fh:
+                    rx = int(fh.read().strip())
+                with open("/sys/class/net/{0}/statistics/tx_bytes".format(name)) as fh:
+                    tx = int(fh.read().strip())
+            except (OSError, ValueError):
+                continue
+            counters[name] = (rx, tx)
+        return counters
+
+    def _is_vpn_process(self, event):
+        exe_base = os.path.basename(event.exe or "").lower()
+        comm = (event.comm or "").lower()
+        return exe_base in self.patterns or comm in self.patterns
+
+    def tun_delta(self, ts=None):
+        """Per-interval payload bytes across all tun/tap interfaces."""
+        counters = self._tun_counters()
+        tun_rx = tun_tx = 0
+        for name, (rx, tx) in counters.items():
+            previous = self._prev.get(name)
+            if previous is None or rx < previous[0] or tx < previous[1]:
+                # First sighting or counter reset: seed without subtracting.
+                self._prev[name] = (rx, tx)
+                continue
+            tun_rx += rx - previous[0]
+            tun_tx += tx - previous[1]
+            self._prev[name] = (rx, tx)
+        for name in [name for name in self._prev if name not in counters]:
+            del self._prev[name]
+        return tun_rx, tun_tx
+
+    def adjust(self, events, ts=None):
+        if not self.patterns or not events:
+            return events
+        tun_rx, tun_tx = self.tun_delta(ts)
+        if tun_rx <= 0 and tun_tx <= 0:
+            return events
+        adjusted = []
+        for event in events:
+            if self._is_vpn_process(event):
+                rx = max(event.rx - tun_rx, 0)
+                tx = max(event.tx - tun_tx, 0)
+                if rx <= 0 and tx <= 0:
+                    continue
+                event = Event(
+                    exe=event.exe, comm=event.comm, uid=event.uid, rx=rx, tx=tx
+                )
+            adjusted.append(event)
+        return adjusted
+
+
 class Collector:
     """Consumes backend batches and writes them into the traffic store."""
 
-    def __init__(self, store, backend):
+    def __init__(self, store, backend, vpn_adjuster=None):
         self.store = store
         self.backend = backend
+        self.vpn_adjuster = vpn_adjuster
 
     def consume(self, batch):
+        events = batch.events
+        if self.vpn_adjuster is not None:
+            events = self.vpn_adjuster.adjust(events, batch.ts)
         return self.store.record_events(
-            batch.events, batch.ts, interval_seconds=batch.elapsed
+            events, batch.ts, interval_seconds=batch.elapsed
         )
 
     def run(self, stop_event=None):
@@ -479,6 +568,22 @@ def build_arg_parser():
         help="lista separada por comas de interfaces para nethogs (vacío = todas las activas excepto loopback)",
     )
     parser.add_argument("--nethogs-bin", default="nethogs")
+    parser.add_argument(
+        "--vpn-processes",
+        default=os.environ.get(
+            "OPENSNITCH_TRAFFIC_VPN_PROCESSES",
+            ",".join(DEFAULT_VPN_PROCESSES),
+        ),
+        help=(
+            "nombres de proceso VPN (separados por coma) a los que se les "
+            "resta el payload del túnel tun/tap; vacío desactiva el ajuste"
+        ),
+    )
+    parser.add_argument(
+        "--no-vpn-adjust",
+        action="store_true",
+        help="no restar el payload del túnel de los procesos VPN",
+    )
     parser.add_argument("--log-level", default="INFO")
     return parser
 
@@ -509,7 +614,18 @@ def main(argv=None):
             devices=devices,
             nethogs_bin=args.nethogs_bin,
         )
-        Collector(store, backend).run(stop_event=stop_event)
+        vpn_adjuster = None
+        if not args.no_vpn_adjust:
+            vpn_patterns = [
+                p.strip() for p in args.vpn_processes.split(",") if p.strip()
+            ]
+            if vpn_patterns:
+                vpn_adjuster = VpnTunnelAdjuster(processes=vpn_patterns)
+                LOG.info(
+                    "ajuste de túnel VPN activo para procesos: %s",
+                    ", ".join(vpn_patterns),
+                )
+        Collector(store, backend, vpn_adjuster=vpn_adjuster).run(stop_event=stop_event)
     except BackendError as exc:
         LOG.error("%s", exc)
         return 1

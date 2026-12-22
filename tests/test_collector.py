@@ -166,6 +166,83 @@ class BackendTests(unittest.TestCase):
         self.assertNotEqual(daemon.resolve_exe(os.getpid(), "fallback"), "fallback")
 
 
+class VpnTunnelAdjusterTests(unittest.TestCase):
+    def setUp(self):
+        self.adjuster = daemon.VpnTunnelAdjuster(processes=("openvpn", "windscribe"))
+
+    def _set_tun(self, rx, tx):
+        return mock.patch.object(
+            daemon.VpnTunnelAdjuster, "_tun_counters", return_value={"tun0": (rx, tx)}
+        )
+
+    def test_first_sighting_seeds_without_subtracting(self):
+        events = [daemon.Event(exe="/usr/sbin/openvpn", comm="openvpn", uid=0, rx=1000, tx=500)]
+        with self._set_tun(100000, 50000):
+            result = self.adjuster.adjust(events, ts=1)
+        self.assertEqual(result[0].rx, 1000)
+        self.assertEqual(result[0].tx, 500)
+
+    def test_subtracts_tun_payload_from_vpn_process_only(self):
+        vpn = daemon.Event(exe="/usr/sbin/openvpn", comm="openvpn", uid=0, rx=15000, tx=8000)
+        app = daemon.Event(exe="/usr/lib/firefox/firefox", comm="firefox", uid=1000, rx=700, tx=300)
+        other = daemon.Event(exe="/usr/bin/curl", comm="curl", uid=1000, rx=50, tx=10)
+        with self._set_tun(100000, 50000):
+            self.adjuster.adjust([vpn], ts=1)  # seed
+        with self._set_tun(110000, 56000):  # +10000 rx, +6000 tx payload
+            result = self.adjuster.adjust([vpn, app, other], ts=2)
+        by_exe = {e.exe: e for e in result}
+        # VPN keeps only its own overhead: outer bytes minus tunnel payload.
+        self.assertEqual(by_exe["/usr/sbin/openvpn"].rx, 5000)
+        self.assertEqual(by_exe["/usr/sbin/openvpn"].tx, 2000)
+        # Non-VPN events are untouched.
+        self.assertEqual(by_exe["/usr/lib/firefox/firefox"].rx, 700)
+        self.assertEqual(by_exe["/usr/lib/firefox/firefox"].tx, 300)
+        self.assertEqual(by_exe["/usr/bin/curl"].rx, 50)
+        self.assertEqual(by_exe["/usr/bin/curl"].tx, 10)
+
+    def test_drops_vpn_event_when_payload_exceeds_outer_bytes(self):
+        vpn = daemon.Event(exe="/usr/sbin/openvpn", comm="openvpn", uid=0, rx=500, tx=0)
+        with self._set_tun(100000, 50000):
+            self.adjuster.adjust([vpn], ts=1)
+        with self._set_tun(110000, 50000):  # payload rx 10000 > outer rx 500
+            result = self.adjuster.adjust([vpn], ts=2)
+        self.assertEqual(result, [])
+
+    def test_counter_reset_reseeds_without_subtracting(self):
+        vpn = daemon.Event(exe="/usr/sbin/openvpn", comm="openvpn", uid=0, rx=900, tx=100)
+        with self._set_tun(100000, 50000):
+            self.adjuster.adjust([vpn], ts=1)
+        with self._set_tun(500, 300):  # tun recreated: counters went backwards
+            result = self.adjuster.adjust([vpn], ts=2)
+        self.assertEqual(result[0].rx, 900)
+        self.assertEqual(result[0].tx, 100)
+
+    def test_comm_matches_patterns_too(self):
+        # comm "windscribe" matches the pattern even with a generic exe name.
+        vpn = daemon.Event(exe="/usr/bin/python", comm="windscribe", uid=0, rx=2000, tx=0)
+        with self._set_tun(100000, 50000):
+            self.adjuster.adjust([vpn], ts=1)
+        with self._set_tun(120000, 50000):  # +20000 payload > outer rx 2000
+            result = self.adjuster.adjust([vpn], ts=2)
+        # rx capped at 0, tx already 0 -> the whole event is dropped.
+        self.assertEqual(result, [])
+
+    def test_disabled_patterns_return_events_unchanged(self):
+        adjuster = daemon.VpnTunnelAdjuster(processes=())
+        events = [daemon.Event(exe="/usr/sbin/openvpn", comm="openvpn", uid=0, rx=10, tx=5)]
+        with self._set_tun(999, 999):
+            result = adjuster.adjust(events, ts=1)
+        self.assertIs(result, events)
+
+    def test_cli_vpn_defaults(self):
+        parser = daemon.build_arg_parser()
+        args = parser.parse_args([])
+        self.assertIn("openvpn", args.vpn_processes)
+        self.assertFalse(args.no_vpn_adjust)
+        args_off = parser.parse_args(["--no-vpn-adjust"])
+        self.assertTrue(args_off.no_vpn_adjust)
+
+
 class CollectorTests(unittest.TestCase):
     def test_collector_consumes_fake_backend_into_database(self):
         tmp = tempfile.TemporaryDirectory()
