@@ -160,21 +160,29 @@ class _SummaryCard(QtWidgets.QFrame):
     def __init__(self, title, parent=None):
         super().__init__(parent)
         self.setFrameShape(QtWidgets.QFrame.StyledPanel)
-        # Prevent the card from expanding vertically in the grid layout.
+        # Prevent the card from expanding vertically in the grid layout and
+        # keep it as short as possible (tight margins, no inter-label spacing).
         self.setSizePolicy(
             QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed
         )
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(8, 4, 8, 4)
-        layout.setSpacing(1)
+        layout.setContentsMargins(8, 1, 8, 1)
+        layout.setSpacing(0)
         self.title_label = QtWidgets.QLabel(title, self)
         font = self.title_label.font()
         font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() - 1)
         self.title_label.setFont(font)
         self.value_label = QtWidgets.QLabel("-", self)
         self.value_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        value_font = self.value_label.font()
+        value_font.setPointSizeF(value_font.pointSizeF() - 1)
+        self.value_label.setFont(value_font)
         self.detail_label = QtWidgets.QLabel("", self)
         self.detail_label.setStyleSheet("color: palette(mid);")
+        detail_font = self.detail_label.font()
+        detail_font.setPointSizeF(detail_font.pointSizeF() - 1)
+        self.detail_label.setFont(detail_font)
         layout.addWidget(self.title_label)
         layout.addWidget(self.value_label)
         layout.addWidget(self.detail_label)
@@ -265,6 +273,17 @@ class TrafficDialog(QtWidgets.QWidget):
         self.refresh_button.clicked.connect(lambda: self.refresh(rescan_pids=True))
         controls.addWidget(self.refresh_button)
 
+        # Action buttons for the selected application live next to "Actualizar"
+        # so there is no separate button row below the table.
+        self.primary_button = QtWidgets.QPushButton("Acción", self)
+        self.primary_button.setEnabled(False)
+        self.primary_button.clicked.connect(self._on_primary_clicked)
+        controls.addWidget(self.primary_button)
+        self.rules_button = QtWidgets.QPushButton("Ver reglas", self)
+        self.rules_button.setEnabled(False)
+        self.rules_button.clicked.connect(self._on_view_rules_clicked)
+        controls.addWidget(self.rules_button)
+
         self.status_label = QtWidgets.QLabel("", self)
         self.status_label.setStyleSheet("color: palette(mid);")
         controls.addWidget(self.status_label, 1)
@@ -307,28 +326,7 @@ class TrafficDialog(QtWidgets.QWidget):
             "Haz clic en la celda de acción para bloquear, permitir o desbloquear la aplicación"
         )
         splitter.addWidget(self.table)
-
-        # Action buttons for the selected application.  The per-day breakdown
-        # and exe/PIDs detail were removed: they duplicated the main table or
-        # added little value, and the critical-process warning is already
-        # shown in the block/unblock confirmation dialog.
-        detail = QtWidgets.QWidget(self)
-        detail_layout = QtWidgets.QHBoxLayout(detail)
-        detail_layout.setContentsMargins(0, 6, 0, 0)
-
-        self.primary_button = QtWidgets.QPushButton("Acción", detail)
-        self.primary_button.setEnabled(False)
-        self.primary_button.clicked.connect(self._on_primary_clicked)
-        detail_layout.addWidget(self.primary_button)
-        self.rules_button = QtWidgets.QPushButton("Ver reglas", detail)
-        self.rules_button.setEnabled(False)
-        self.rules_button.clicked.connect(self._on_view_rules_clicked)
-        detail_layout.addWidget(self.rules_button)
-        detail_layout.addStretch(1)
-
-        splitter.addWidget(detail)
-        splitter.setStretchFactor(0, 4)
-        splitter.setStretchFactor(1, 0)
+        splitter.setStretchFactor(0, 1)
 
     # -------------------------------------------------------------- helpers
     def _mode(self):
