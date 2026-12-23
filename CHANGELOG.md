@@ -1,0 +1,49 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [1.0.0] - 2026-12-23
+
+Initial public release.
+
+### Added
+
+- **Real-time per-application bandwidth monitor** integrated as a native
+  **"Consumo"** tab in the OpenSnitch main window (no separate floating window).
+- **Summary cards** for *Today*, *This month*, *Last 7 days* and *Current speed*.
+- **Range filters** for the table: *Real-time*, *Today*, *Yesterday*, *Month* and
+  a *Custom* date range. The filter drives the table only; the summary cards stay
+  fixed.
+- **Per-application table** with download / upload / total / speed / state /
+  action columns. Column widths are manually resizable and stable during
+  real-time updates.
+- **Block / Allow / Unblock from the UI**, creating managed OpenSnitch rules
+  `050-ui-deny-*` / `060-ui-allow-*` with a confirmation dialog and a
+  critical-process warning (OpenSnitch, VPN daemons, NetworkManager, WireGuard,
+  shared interpreters).
+- **Root collector service** (`opensnitch-trafficd`) using **nethogs** (default)
+  or an optional **eBPF/BCC** backend, persisting minute + daily aggregates in
+  SQLite with ~35-day retention.
+- **VPN attribution correction**: subtracts the `tun*`/`tap*` tunnel payload from
+  VPN client processes so they report only their own overhead (configurable via
+  `--vpn-processes`, disable with `--no-vpn-adjust`).
+- **Idempotent `install.sh` / `uninstall.sh`** with sandboxed tests, clean rule
+  and data cleanup, and package-DB refresh on nethogs download 404s.
+- **OpenSnitch plugin registration** via an action JSON and the
+  `~/.config/opensnitch/settings.conf` `[plugins]` list.
+- Hardening of the OpenSnitch `StatsDialog` internals so the extra tab cannot
+  crash the UI, plus a PyQt exception hook that logs instead of aborting.
+
+### Security
+
+- The UI opens the usage database **read-only**.
+- The add-on never modifies the user's deny-by-default OpenSnitch profile; it
+  only manages its own `050-ui-deny-*` / `060-ui-allow-*` rules.
+
+[Unreleased]: https://github.com/andrikonbeat/opensnitch-traffic/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/andrikonbeat/opensnitch-traffic/releases/tag/v1.0.0

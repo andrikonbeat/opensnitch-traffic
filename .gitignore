@@ -1,5 +1,30 @@
+# Python
 __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
 .venv/
+venv/
+.coverage
+htmlcov/
+
+# Build / packaging
+build/
+dist/
+*.egg
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Local runtime artifacts
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.log
+
+# Internal development tracking (not part of the public deliverable)
+odd/
