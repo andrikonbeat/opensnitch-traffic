@@ -272,7 +272,12 @@ class TrafficDialogSmokeTest(unittest.TestCase):
         self.assertEqual(len(self.backend.added), 1)
         self.assertEqual(self.backend.added[0].action, "deny")
 
-    def test_custom_range_filters_rows(self):
+    def test_custom_range_affects_table_not_summary_cards(self):
+        # Snapshot the fixed "last 7 days" card before touching the filter.
+        self.dialog.refresh(rescan_pids=False)
+        week_value = self.dialog.card_range.value_label.text()
+        self.assertNotEqual(week_value, "0 B")  # setUp seeds recent data
+
         index = self.dialog.mode_combo.findData("custom")
         self.dialog.mode_combo.setCurrentIndex(index)
         self.dialog.date_from.setDate(
@@ -282,8 +287,12 @@ class TrafficDialogSmokeTest(unittest.TestCase):
             traffic_dialog.QtCore.QDate.fromString("2000-01-02", "yyyy-MM-dd")
         )
         self.dialog.refresh(rescan_pids=False)
+
+        # The filter drives the table...
         self.assertEqual(self.dialog.table.rowCount(), 0)
-        self.assertEqual(self.dialog.card_range.value_label.text(), "0 B")
+        # ...but the summary cards are fixed and must not follow it.
+        self.assertEqual(self.dialog.card_range.value_label.text(), week_value)
+        self.assertEqual(self.dialog.card_range.title_label.text(), "Últimos 7 días")
 
     def test_missing_db_shows_message_without_crashing(self):
         dialog = traffic_dialog.TrafficDialog(

@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import sys
-from datetime import date
+from datetime import date, timedelta
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
@@ -178,18 +178,13 @@ class _SummaryCard(QtWidgets.QFrame):
         value_font = self.value_label.font()
         value_font.setPointSizeF(value_font.pointSizeF() - 1)
         self.value_label.setFont(value_font)
-        self.detail_label = QtWidgets.QLabel("", self)
-        self.detail_label.setStyleSheet("color: palette(mid);")
-        detail_font = self.detail_label.font()
-        detail_font.setPointSizeF(detail_font.pointSizeF() - 1)
-        self.detail_label.setFont(detail_font)
+        # Only title + value: a third "detail" line used to sit between the
+        # number and the bottom border and read as dead space.
         layout.addWidget(self.title_label)
         layout.addWidget(self.value_label)
-        layout.addWidget(self.detail_label)
 
-    def set_value(self, value, detail=""):
+    def set_value(self, value):
         self.value_label.setText(value)
-        self.detail_label.setText(detail)
 
 
 class TrafficDialog(QtWidgets.QWidget):
@@ -235,7 +230,7 @@ class TrafficDialog(QtWidgets.QWidget):
         cards.setSpacing(6)
         self.card_today = _SummaryCard("Hoy", self)
         self.card_month = _SummaryCard("Mes actual", self)
-        self.card_range = _SummaryCard("Rango seleccionado", self)
+        self.card_range = _SummaryCard("Últimos 7 días", self)
         self.card_live = _SummaryCard("Velocidad actual", self)
         cards.addWidget(self.card_today, 0, 0)
         cards.addWidget(self.card_month, 0, 1)
@@ -395,12 +390,16 @@ class TrafficDialog(QtWidgets.QWidget):
                 pass
 
     def _refresh_impl_inner(self, rescan_pids=False):
-        today = date.today().isoformat()
+        today_obj = date.today()
+        today = today_obj.isoformat()
         start_day, end_day = self._resolve_range()
         mode = self._mode()
         self._load_records()
 
         month_start, month_end = filters.month_bounds(today)
+        # Fixed "last 7 days" window (today + the 6 previous days).  This card
+        # is a fixed summary and does NOT follow the "Mostrar" filter.
+        week_start = (today_obj - timedelta(days=6)).isoformat()
 
         rows = []
         live = {}
@@ -411,7 +410,7 @@ class TrafficDialog(QtWidgets.QWidget):
             conn = self._connect_db()
             today_totals = traffic_db.query_range_totals(conn, today, today)
             month_totals = traffic_db.query_range_totals(conn, month_start, month_end)
-            range_totals = traffic_db.query_range_totals(conn, start_day, end_day)
+            week_totals = traffic_db.query_range_totals(conn, week_start, today)
             live = traffic_db.query_live(conn)
             live_totals = traffic_db.query_live_totals(conn)
             range_rows = traffic_db.query_range_by_app(conn, start_day, end_day)
@@ -419,12 +418,11 @@ class TrafficDialog(QtWidgets.QWidget):
             db_error = exc
             today_totals = {"rx_bytes": 0, "tx_bytes": 0, "total_bytes": 0}
             month_totals = {"rx_bytes": 0, "tx_bytes": 0, "total_bytes": 0}
-            range_totals = {"rx_bytes": 0, "tx_bytes": 0, "total_bytes": 0}
+            week_totals = {"rx_bytes": 0, "tx_bytes": 0, "total_bytes": 0}
             range_rows = []
 
         self._fill_summary(
-            today_totals, month_totals, range_totals, live_totals,
-            start_day, end_day, mode,
+            today_totals, month_totals, week_totals, live_totals,
         )
 
         rows = self._build_rows(range_rows, live, mode)
@@ -446,41 +444,20 @@ class TrafficDialog(QtWidgets.QWidget):
             except sqlite3.Error:
                 pass
 
-    def _fill_summary(self, today_totals, month_totals, range_totals, live_totals,
-                      start_day, end_day, mode):
+    def _fill_summary(self, today_totals, month_totals, week_totals, live_totals):
+        # All four cards are fixed/live summaries; none of them follows the
+        # "Mostrar" filter (that only drives the table below).
         self.card_today.set_value(
-            traffic_db.format_bytes(today_totals["total_bytes"]),
-            "↓ {0}  ↑ {1}".format(
-                traffic_db.format_bytes(today_totals["rx_bytes"]),
-                traffic_db.format_bytes(today_totals["tx_bytes"]),
-            ),
+            traffic_db.format_bytes(today_totals["total_bytes"])
         )
         self.card_month.set_value(
-            traffic_db.format_bytes(month_totals["total_bytes"]),
-            "↓ {0}  ↑ {1}".format(
-                traffic_db.format_bytes(month_totals["rx_bytes"]),
-                traffic_db.format_bytes(month_totals["tx_bytes"]),
-            ),
+            traffic_db.format_bytes(month_totals["total_bytes"])
         )
-        range_title = filters.MODE_LABELS.get(mode, "Rango")
-        if mode == "custom":
-            range_title = "Rango {0} → {1}".format(start_day, end_day)
-        self.card_range.title_label.setText(range_title)
         self.card_range.set_value(
-            traffic_db.format_bytes(range_totals["total_bytes"]),
-            "↓ {0}  ↑ {1} ({2} → {3})".format(
-                traffic_db.format_bytes(range_totals["rx_bytes"]),
-                traffic_db.format_bytes(range_totals["tx_bytes"]),
-                start_day,
-                end_day,
-            ),
+            traffic_db.format_bytes(week_totals["total_bytes"])
         )
         self.card_live.set_value(
-            traffic_db.format_rate(live_totals["total_rate"]),
-            "↓ {0}  ↑ {1}".format(
-                traffic_db.format_rate(live_totals["rx_rate"]),
-                traffic_db.format_rate(live_totals["tx_rate"]),
-            ),
+            traffic_db.format_rate(live_totals["total_rate"])
         )
 
     def _build_rows(self, range_rows, live, mode):
