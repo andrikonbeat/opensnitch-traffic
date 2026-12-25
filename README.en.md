@@ -1,0 +1,220 @@
+**English** · [Español](README.md)
+
+<div align="center">
+
+# opensnitch-traffic
+
+**Per-application data usage monitor and block/unblock control for [OpenSnitch](https://github.com/evilsocket/opensnitch).**
+
+See exactly which app is using your bandwidth — in real time and historically —
+and block or allow it directly from the OpenSnitch window.
+
+[![CI](https://github.com/andrikonbeat/opensnitch-traffic/actions/workflows/tests.yml/badge.svg)](https://github.com/andrikonbeat/opensnitch-traffic/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/)
+[![OpenSnitch](https://img.shields.io/badge/OpenSnitch-1.7.x-orange.svg)](https://github.com/evilsocket/opensnitch)
+
+</div>
+
+---
+
+## What is this?
+
+`opensnitch-traffic` is an installable / removable add-on for **OpenSnitch**. It
+adds a **"Consumo"** (Usage) tab to the main OpenSnitch window that shows:
+
+- **Real-time and historical bandwidth per application** (download, upload,
+  total and current speed).
+- **Summary cards** for *Today*, *This month*, *Last 7 days* and *Current speed*.
+- **A per-application table** with state (allowed / blocked by UI / blocked by
+  profile) and a one-click **Block / Allow / Unblock** action.
+- **Block or allow any app** from the UI, creating OpenSnitch rules that are
+  fully managed (and cleaned up) by this add-on.
+
+It **preserves your existing deny-by-default OpenSnitch profile**, can be
+removed and reinstalled cleanly at any time (even after a full OS reinstall),
+and never modifies your profile rules.
+
+## Features
+
+| Feature | Details |
+|---|---|
+| 🔴 **Real-time monitor** | Live per-app RX/TX rates refreshed every second. |
+| 📊 **Usage summaries** | Fixed cards: *Today*, *This month*, *Last 7 days*, *Current speed*. |
+| 🗓️ **Flexible ranges** | Filter the table by *Real-time*, *Today*, *Yesterday*, *Month* or a *Custom* date range. |
+| 🚫 **Block / Allow from the UI** | Creates managed rules `050-ui-deny-*` / `060-ui-allow-*`; confirmation dialog + critical-process warning. |
+| 🧮 **Accurate accounting** | Subtract VPN tunnel payload so the VPN process shows only its own overhead (no double counting). |
+| 🧩 **Deep OpenSnitch integration** | Runs as a native tab inside the OpenSnitch window — no separate floating window. |
+| 🔁 **Idempotent install / uninstall** | Repeatable `install.sh` / `uninstall.sh` with clean rule + data cleanup. |
+| 🛡️ **Profile-safe** | Only adds its own rules; never touches your deny-by-default profile. |
+
+## How it looks
+
+The **Consumo** tab appears next to *Events*, *Nodes*, *Rules*, *Hosts*, etc.:
+
+- Top row: four summary cards (Today · This month · Last 7 days · Current speed).
+- Controls row: range filter, date pickers, **Refresh**, **Block/Allow**, **View rules**.
+- Main table: one row per application with download / upload / total / speed /
+  state / action columns. Column widths are **manually resizable** and stay
+  stable while data updates in real time.
+
+> *Tip: add a screenshot here — run OpenSnitch, open the **Consumo** tab and
+> drop an image into `docs/` and reference it above.*
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph root["Root (systemd)"]
+        C[opensnitch-trafficd collector]
+        N[nethogs / eBPF backend]
+        C --- N
+    end
+    subgraph store["Shared state"]
+        DB[(SQLite\n/var/lib/opensnitch-traffic/usage.sqlite)]
+    end
+    subgraph ui["OpenSnitch UI (your user)"]
+        P[traffic plugin\n'Consumo' tab]
+    end
+    C -- writes usage --> DB
+    P -- reads usage (ro) --> DB
+    P -- CHANGE_RULE / DELETE_RULE --> D[opensnitchd daemon]
+    D -- persists --> R[/etc/opensnitchd/rules/]
+```
+
+- **Collector** (`collector/opensnitch_trafficd.py`): a root systemd service that
+  measures per-executable TX/RX bytes using **nethogs** (default) or an optional
+  **eBPF/BCC** backend, and stores minute + daily aggregates in SQLite.
+- **Shared library** (`common/opensnitch_traffic/`): the SQLite schema and query
+  helpers used by both the collector and the UI.
+- **UI plugin** (`plugin/traffic/`): a PyQt5 OpenSnitch plugin of type
+  `main-dialog` that adds the **Consumo** tab, reads usage from SQLite
+  (read-only) and manages block/allow rules through OpenSnitch's notification
+  API.
+
+## Requirements
+
+- **Linux** with [OpenSnitch](https://github.com/evilsocket/opensnitch) 1.7.x
+  installed and running (PyQt5 + Python 3).
+- **`nethogs`** (recommended) *or* `python-bcc` for the optional eBPF backend.
+- **root / sudo** for the collector service and installation.
+- Tested on Arch / CachyOS; should work on any distro with the same packages.
+
+## Installation
+
+```bash
+git clone https://github.com/andrikonbeat/opensnitch-traffic.git
+cd opensnitch-traffic
+sudo ./install.sh
+```
+
+`install.sh` will:
+
+1. Install `nethogs` if missing (refreshing the package DB on 404s).
+2. Copy the collector + shared library to `/usr/local/lib/opensnitch-traffic`.
+3. Copy the plugin into OpenSnitch's `plugins/traffic/` directory.
+4. Register the `traffic` action and plugin in `~/.config/opensnitch/settings.conf`.
+5. Install and start the `opensnitch-trafficd` systemd service.
+
+Then **restart `opensnitch-ui`** (close and reopen it) and the **Consumo** tab
+will appear in the main window.
+
+### Install options
+
+| Flag | Effect |
+|---|---|
+| `--user USER` | Register the plugin for a specific user. |
+| `--no-systemd` | Skip installing/starting the systemd service. |
+| `--skip-deps` | Do not try to install `nethogs`. |
+
+## Usage
+
+1. Open OpenSnitch and go to the **Consumo** tab.
+2. Choose a range with **Mostrar**: *Real-time*, *Today*, *Yesterday*, *Month*
+   or *Custom* (two dates). The filter drives the **table**; the four summary
+   cards stay fixed.
+3. In the per-app table, click a row's **Acción** cell — or select the app and
+   use **Block/Allow** — to block, allow or unblock it. A confirmation dialog
+   appears, with an extra warning for critical processes (OpenSnitch, VPN
+   daemons, NetworkManager, WireGuard, shared interpreters…).
+4. **View rules** lists every OpenSnitch rule that matches the selected app.
+
+> Rules only affect **new connections**; already-open connections are not cut.
+
+## Uninstallation
+
+```bash
+sudo ./uninstall.sh
+```
+
+Stops and removes the systemd service, the collector, the plugin, the action and
+the plugin registration; deletes the `050-ui-deny-*` / `060-ui-allow-*` rules and
+the SQLite data.
+
+| Flag | Effect |
+|---|---|
+| `--keep-data` | Keep the usage history database. |
+| `--keep-rules` | Keep the rules created by the UI. |
+| `--no-systemd` | Skip systemd changes. |
+
+## How it works (notes)
+
+### VPN attribution
+
+Traffic an app sends through a userspace VPN tunnel (OpenVPN, Windscribe,
+ProtonVPN…) is counted **twice** by nethogs: once on the app's socket (the
+payload over `tun0`) and once on the VPN process (the same bytes, encrypted).
+The collector subtracts the payload measured on the kernel `tun*`/`tap*`
+counters from the VPN process, so the VPN shows **only its own overhead**
+(encapsulation, keepalives, control).
+
+- Configure with `--vpn-processes` (default `openvpn,windscribe,protonvpn`).
+- Disable with `--no-vpn-adjust`.
+
+### Rule management
+
+Block/allow actions create OpenSnitch rules named `050-ui-deny-<slug>` and
+`060-ui-allow-<slug>`, described as *"Managed by traffic UI"*. They are ordered
+before your profile rules and before `900-deny-all`, and the uninstaller removes
+only these managed rules — never your profile.
+
+### Data retention
+
+The collector keeps ~35 days of minute-level buckets and prunes older data
+automatically. The UI opens the database **read-only**.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| No **Consumo** tab | Restart `opensnitch-ui`; confirm the plugin is in `[plugins] list` in `~/.config/opensnitch/settings.conf`. |
+| Collector not running | `systemctl status opensnitch-trafficd` and `journalctl -u opensnitch-trafficd`. |
+| "nethogs is required" | `sudo pacman -Syu nethogs` (or your distro's equivalent), then re-run `install.sh`. |
+| Empty table | Make sure `opensnitch-trafficd` is active and writing to `/var/lib/opensnitch-traffic/usage.sqlite`. |
+
+## Development
+
+Run the test suite (no root required):
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+The UI smoke tests run headless with `QT_QPA_PLATFORM=offscreen` and skip
+automatically when OpenSnitch/PyQt5 are unavailable. The install/uninstall
+scripts are exercised in a sandbox with `OPENSNITCH_TRAFFIC_TEST=1`.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and
+[CHANGELOG.md](CHANGELOG.md) for the release history.
+
+## Contributing
+
+Contributions, issues and feature requests are welcome. Please read
+[CONTRIBUTING.md](CONTRIBUTING.md) first.
+
+## License
+
+Released under the **MIT License** — see [LICENSE](LICENSE).
+
+This project is an independent add-on for OpenSnitch and is not affiliated with
+or endorsed by the OpenSnitch project.
