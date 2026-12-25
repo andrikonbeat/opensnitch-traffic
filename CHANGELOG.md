@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Correct application names and grouping.** nethogs sometimes reports the
+  *full command line* instead of the executable for some processes (Chrome
+  renderers, `npm ...`, helpers). Those entries used to be stored verbatim,
+  producing one garbage row per subprocess. The collector now cleans the
+  process identifier (keeping the real executable) so names are correct and
+  subprocesses group under their application (e.g. all of Chrome under a
+  single `chrome` entry).
+
 ## [1.0.0] - 2026-12-23
 
 Initial public release.

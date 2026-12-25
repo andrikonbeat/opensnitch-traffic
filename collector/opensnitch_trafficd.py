@@ -72,8 +72,39 @@ class RawSample:
     rx: int
 
 
+def clean_executable(raw):
+    """Extract a clean executable token from a nethogs process identifier.
+
+    nethogs reports the process name, but for some processes (Chrome
+    renderers, npm, git helpers, ...) it reports the *full command line*
+    instead of just the executable.  Command-line arguments are stripped so
+    the traffic groups under the real application instead of creating a
+    separate garbage entry per subprocess.
+
+    Examples::
+
+        clean_executable("/opt/google/chrome/chrome --type=renderer --x=1")
+        -> "/opt/google/chrome/chrome"
+        clean_executable("npm view gentle-pi version")
+        -> "npm"
+        clean_executable("/usr/bin/curl")
+        -> "/usr/bin/curl"
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    # The executable is the first whitespace-separated token; drop arguments.
+    return raw.split()[0].strip("'\"")
+
+
 def resolve_exe(pid, fallback=""):
-    """Resolve the executable path for a live PID, with a safe fallback."""
+    """Resolve the executable path for a live PID, with a safe fallback.
+
+    Prefers the authoritative ``/proc/<pid>/exe``.  When that is unavailable
+    (the process already exited between the nethogs snapshot and this read),
+    the nethogs-reported name is cleaned of any command-line arguments so it
+    still identifies the application rather than a full command line.
+    """
     if pid and pid > 0:
         try:
             exe = os.readlink("/proc/{0}/exe".format(pid))
@@ -83,7 +114,7 @@ def resolve_exe(pid, fallback=""):
                 return exe
         except OSError:
             pass
-    return fallback or "unknown"
+    return clean_executable(fallback) or "unknown"
 
 
 def uid_for_pid(pid):

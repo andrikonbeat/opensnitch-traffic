@@ -165,6 +165,50 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(daemon.resolve_exe(999999999, "/bin/fallback"), "/bin/fallback")
         self.assertNotEqual(daemon.resolve_exe(os.getpid(), "fallback"), "fallback")
 
+    def test_clean_executable_strips_command_line(self):
+        # nethogs sometimes reports the full command line; keep only the exe.
+        self.assertEqual(
+            daemon.clean_executable("/opt/google/chrome/chrome --type=renderer --x=1"),
+            "/opt/google/chrome/chrome",
+        )
+        self.assertEqual(daemon.clean_executable("npm view gentle-pi version"), "npm")
+        self.assertEqual(daemon.clean_executable("/usr/bin/curl"), "/usr/bin/curl")
+        self.assertEqual(daemon.clean_executable(""), "")
+        self.assertEqual(daemon.clean_executable(None), "")
+        self.assertEqual(daemon.clean_executable("  /bin/sh -c 'x'  "), "/bin/sh")
+
+    def test_resolve_exe_cleans_command_line_fallback(self):
+        # When /proc/<pid>/exe is unavailable, the command-line fallback must
+        # be cleaned so Chrome subprocesses group under the real executable.
+        self.assertEqual(
+            daemon.resolve_exe(999999999, "/opt/google/chrome/chrome --type=renderer"),
+            "/opt/google/chrome/chrome",
+        )
+        self.assertEqual(
+            daemon.resolve_exe(999999999, "npm view pi-provider version"),
+            "npm",
+        )
+
+    def test_tracker_groups_chrome_subprocesses_under_one_exe(self):
+        # Two different PIDs of the same Chrome executable (one reported with
+        # a full command line) must aggregate into a single event.
+        tracker = daemon.NethogsDeltaTracker(
+            exe_resolver=lambda pid, fb: daemon.resolve_exe(999999999, fb)
+        )
+        tracker.update([
+            daemon.RawSample("/opt/google/chrome/chrome", 10, 1000, 0, 0),
+            daemon.RawSample("/opt/google/chrome/chrome --type=renderer", 11, 1000, 0, 0),
+        ])
+        events = tracker.update([
+            daemon.RawSample("/opt/google/chrome/chrome", 10, 1000, 100, 50),
+            daemon.RawSample("/opt/google/chrome/chrome --type=renderer", 11, 1000, 200, 50),
+        ])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].exe, "/opt/google/chrome/chrome")
+        # rx: 50 + 50 = 100; tx: 100 + 200 = 300, both under the one exe.
+        self.assertEqual(events[0].rx, 100)
+        self.assertEqual(events[0].tx, 300)
+
 
 class VpnTunnelAdjusterTests(unittest.TestCase):
     def setUp(self):
