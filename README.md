@@ -182,6 +182,15 @@ muestra **solo su propio overhead** (encapsulación, keepalives, control).
 - Configura con `--vpn-processes` (predeterminado `openvpn,windscribe,protonvpn`).
 - Desactívalo con `--no-vpn-adjust`.
 
+### Agrupamiento de dependencias
+
+Los subprocesos auxiliares (`git-remote-http`, renderers de Chrome, hijos de
+`npm`…) se reportan bajo el ejecutable de la aplicación principal que los
+originó. El colector sube por la cadena de padres (PPid) de cada proceso hasta
+chocar con un shell / init / padre no observable, de modo que las dependencias
+quedan **encapsuladas bajo su aplicación** en vez de aparecer como filas
+separadas. Desactívalo con `--no-app-grouping`.
+
 ### Gestión de reglas
 
 Las acciones de bloquear/permitir crean reglas de OpenSnitch denominadas

@@ -171,6 +171,15 @@ counters from the VPN process, so the VPN shows **only its own overhead**
 - Configure with `--vpn-processes` (default `openvpn,windscribe,protonvpn`).
 - Disable with `--no-vpn-adjust`.
 
+### Dependency grouping
+
+Helper subprocesses (`git-remote-http`, Chrome renderers, `npm` children, …)
+are reported under the executable of the top-level application that spawned
+them. The collector climbs each process's parent (PPid) chain until it hits a
+shell / init / unobservable parent, so dependencies stay **encapsulated under
+their application** instead of appearing as separate rows. Disable with
+`--no-app-grouping`.
+
 ### Rule management
 
 Block/allow actions create OpenSnitch rules named `050-ui-deny-<slug>` and

@@ -144,6 +144,53 @@ class DeltaTrackerTests(unittest.TestCase):
             self.tracker.update([daemon.RawSample("unknown TCP", 0, 0, 10, 10)]), []
         )
 
+    def test_grouper_merges_subprocesses_under_app_root(self):
+        # Two Chrome PIDs (one reported with a full command line) mapped by the
+        # grouper to the same application root must aggregate into one event.
+        grouper = lambda pids: {
+            10: ("/opt/google/chrome/chrome", "chrome"),
+            11: ("/opt/google/chrome/chrome", "chrome"),
+        }
+        tracker = daemon.NethogsDeltaTracker(grouper=grouper)
+        tracker.update([
+            daemon.RawSample("/opt/google/chrome/chrome", 10, 1000, 0, 0),
+            daemon.RawSample("/opt/google/chrome/chrome --type=renderer", 11, 1000, 0, 0),
+        ])
+        events = tracker.update([
+            daemon.RawSample("/opt/google/chrome/chrome", 10, 1000, 100, 50),
+            daemon.RawSample("/opt/google/chrome/chrome --type=renderer", 11, 1000, 200, 50),
+        ])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].exe, "/opt/google/chrome/chrome")
+        self.assertEqual(events[0].comm, "chrome")
+        self.assertEqual(events[0].rx, 100)  # 50 + 50
+        self.assertEqual(events[0].tx, 300)  # 100 + 200
+
+    def test_grouper_exception_falls_back_to_per_process(self):
+        # A broken grouper must not break accounting.
+        def bad_grouper(pids):
+            raise RuntimeError("boom")
+        tracker = daemon.NethogsDeltaTracker(
+            exe_resolver=lambda pid, fb: "/usr/bin/app", grouper=bad_grouper
+        )
+        tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 0, 0)])
+        events = tracker.update([daemon.RawSample("/usr/bin/app", 10, 1000, 10, 20)])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].exe, "/usr/bin/app")
+
+    def test_cli_no_app_grouping_flag(self):
+        parser = daemon.build_arg_parser()
+        self.assertFalse(parser.parse_args([]).no_app_grouping)
+        self.assertTrue(parser.parse_args(["--no-app-grouping"]).no_app_grouping)
+
+    def test_make_backend_passes_group_apps(self):
+        with mock.patch.object(daemon.shutil, "which", return_value="/usr/bin/nethogs"):
+            backend = daemon.make_backend("auto", group_apps=False)
+        self.assertFalse(backend.group_apps)
+        with mock.patch.object(daemon.shutil, "which", return_value="/usr/bin/nethogs"):
+            backend = daemon.make_backend("auto")
+        self.assertTrue(backend.group_apps)
+
 
 class BackendTests(unittest.TestCase):
     def test_nethogs_command_default_and_devices(self):
@@ -285,6 +332,106 @@ class VpnTunnelAdjusterTests(unittest.TestCase):
         self.assertFalse(args.no_vpn_adjust)
         args_off = parser.parse_args(["--no-vpn-adjust"])
         self.assertTrue(args_off.no_vpn_adjust)
+
+
+def _fake_read_info(tree):
+    """Build a read_info callable from a {pid: (ppid, exe, comm)} dict."""
+    def read(pid):
+        return tree.get(pid, (None, None, None))
+    return read
+
+
+class ProcessTreeGroupingTests(unittest.TestCase):
+    def test_read_proc_info_current_process(self):
+        ppid, exe, comm = daemon.read_proc_info(os.getpid())
+        self.assertIsInstance(ppid, int)
+        self.assertGreater(ppid, 0)
+        self.assertTrue(comm)  # non-empty process name
+
+    def test_read_proc_info_missing_pid(self):
+        self.assertEqual(daemon.read_proc_info(999999999), (None, None, None))
+        self.assertEqual(daemon.read_proc_info(0), (None, None, None))
+
+    def test_git_helper_groups_under_git(self):
+        tree = {
+            100: (50, "/usr/lib/git-core/git-remote-http", "git-remote-http"),
+            50: (10, "/usr/bin/git", "git"),
+            10: (1, "/usr/bin/bash", "bash"),
+        }
+        result = daemon.group_by_app_tree([100], read_info=_fake_read_info(tree))
+        self.assertEqual(result[100], ("/usr/bin/git", "git"))
+
+    def test_top_level_process_maps_to_itself(self):
+        # A python script whose parent is a shell roots to itself.
+        tree = {
+            200: (10, "/usr/bin/python3.14", "python3.14"),
+            10: (1, "/usr/bin/bash", "bash"),
+        }
+        result = daemon.group_by_app_tree([200], read_info=_fake_read_info(tree))
+        self.assertEqual(result[200], ("/usr/bin/python3.14", "python3.14"))
+
+    def test_chrome_subprocesses_group_under_topmost_chrome(self):
+        tree = {
+            300: (250, "/opt/google/chrome/chrome", "chrome"),  # renderer
+            250: (240, "/opt/google/chrome/chrome", "chrome"),  # main
+            240: (999, "/opt/google/chrome/chrome", "chrome"),  # browser
+            # 999 (desktop) is not observed.
+        }
+        result = daemon.group_by_app_tree(
+            [300, 250], read_info=_fake_read_info(tree)
+        )
+        self.assertEqual(result[300], ("/opt/google/chrome/chrome", "chrome"))
+        self.assertEqual(result[250], ("/opt/google/chrome/chrome", "chrome"))
+
+    def test_shell_parent_stops_climbing(self):
+        tree = {
+            400: (10, "/usr/bin/curl", "curl"),
+            10: (1, "/usr/bin/zsh", "zsh"),
+        }
+        result = daemon.group_by_app_tree([400], read_info=_fake_read_info(tree))
+        self.assertEqual(result[400], ("/usr/bin/curl", "curl"))
+
+    def test_cycle_does_not_hang(self):
+        # A -> B -> A cycle must terminate.
+        tree = {
+            500: (600, "/usr/bin/a", "a"),
+            600: (500, "/usr/bin/b", "b"),
+        }
+        result = daemon.group_by_app_tree([500], read_info=_fake_read_info(tree))
+        self.assertIn(500, result)
+
+    def test_unobservable_processes_fall_back_to_unknown(self):
+        # When /proc is unreadable for everything, degrade to "unknown"
+        # instead of raising (the tracker also wraps the grouper in try/except).
+        result = daemon.group_by_app_tree([1], read_info=lambda pid: (None, None, None))
+        self.assertEqual(result[1], ("unknown", "unknown"))
+
+    def test_end_to_end_tracker_uses_real_grouper(self):
+        # Wire the REAL group_by_app_tree into the tracker with a fake /proc and
+        # confirm Chrome's main process + renderer collapse into one event.
+        tree = {
+            10: (1, "/opt/google/chrome/chrome", "chrome"),   # top-level
+            11: (10, "/opt/google/chrome/chrome", "chrome"),  # renderer
+        }
+        with mock.patch.object(
+            daemon, "read_proc_info",
+            side_effect=lambda pid: tree.get(pid, (None, None, None)),
+        ):
+            tracker = daemon.NethogsDeltaTracker(
+                grouper=lambda pids: daemon.group_by_app_tree(pids)
+            )
+            tracker.update([
+                daemon.RawSample("/opt/google/chrome/chrome", 10, 1000, 0, 0),
+                daemon.RawSample("/opt/google/chrome/chrome --type=renderer", 11, 1000, 0, 0),
+            ])
+            events = tracker.update([
+                daemon.RawSample("/opt/google/chrome/chrome", 10, 1000, 100, 50),
+                daemon.RawSample("/opt/google/chrome/chrome --type=renderer", 11, 1000, 200, 50),
+            ])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].exe, "/opt/google/chrome/chrome")
+        self.assertEqual(events[0].rx, 100)
+        self.assertEqual(events[0].tx, 300)
 
 
 class CollectorTests(unittest.TestCase):

@@ -117,6 +117,114 @@ def resolve_exe(pid, fallback=""):
     return clean_executable(fallback) or "unknown"
 
 
+# Processes that act as terminals or system supervisors.  A process whose
+# parent is one of these is treated as a top-level application: we do not climb
+# into the shell, init or a terminal multiplexer when grouping dependencies.
+SHELL_SYSTEM_NAMES = frozenset({
+    "sh", "bash", "zsh", "fish", "dash", "csh", "tcsh", "ksh", "ash",
+    "login", "sshd", "systemd", "init", "su", "sudo", "screen", "tmux",
+})
+
+
+def read_proc_info(pid):
+    """Return ``(ppid, exe, comm)`` for a live pid.
+
+    Returns ``(None, None, None)`` when the process is gone or unreadable.
+    """
+    if not pid or pid <= 0:
+        return None, None, None
+    try:
+        with open("/proc/{0}/status".format(pid), "r") as fh:
+            content = fh.read()
+    except OSError:
+        return None, None, None
+    ppid = None
+    comm = None
+    for line in content.splitlines():
+        if line.startswith("PPid:"):
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    ppid = int(parts[1])
+                except ValueError:
+                    pass
+        elif line.startswith("Name:"):
+            parts = line.split(maxsplit=1)
+            if len(parts) == 2:
+                comm = parts[1].strip()
+    if ppid is None:
+        return None, None, None
+    exe = ""
+    try:
+        exe = os.readlink("/proc/{0}/exe".format(pid))
+        if exe.endswith(" (deleted)"):
+            exe = exe[: -len(" (deleted)")]
+    except OSError:
+        pass
+    return ppid, exe, comm
+
+
+def _make_info_cache(read_info):
+    cache = {}
+
+    def info(pid):
+        if pid not in cache:
+            cache[pid] = read_info(pid)
+        return cache[pid]
+
+    return info
+
+
+def find_app_root(pid, info):
+    """Return the pid of the application root for ``pid``.
+
+    ``info`` is a callable ``pid -> (ppid, exe, comm)``.  Climbs the process
+    tree while the parent is an observed, non-shell, non-init process; the
+    highest such process is the application root.  A process that is already
+    top-level maps to itself.
+    """
+    current = pid
+    seen = set()
+    while True:
+        if not current or current <= 0 or current in seen:
+            return pid
+        seen.add(current)
+        ppid, _exe, _comm = info(current)
+        if ppid is None or ppid <= 1:
+            return current
+        parent_ppid, parent_exe, parent_comm = info(ppid)
+        parent_base = os.path.basename(parent_exe) if parent_exe else (parent_comm or "")
+        if parent_base in SHELL_SYSTEM_NAMES:
+            return current
+        if parent_ppid is None and not parent_exe and not parent_comm:
+            # Parent is gone/unobservable (typically a shell): stop here.
+            return current
+        current = ppid
+
+
+def group_by_app_tree(pids, read_info=None):
+    """Map each pid to its application root's ``(exe, comm)``.
+
+    This is what keeps "dependencies encapsulated": helper subprocesses
+    (``git-remote-http``, Chrome renderers, ``npm`` children, ...) are reported
+    under the executable of the top-level application that owns them instead of
+    appearing as separate rows.  Top-level applications map to themselves, so
+    it is safe to apply to every event.
+    """
+    read_info = read_info or read_proc_info
+    info = _make_info_cache(read_info)
+    result = {}
+    for start in pids:
+        root = find_app_root(start, info)
+        _ppid, exe, comm = info(root)
+        if not exe and not comm:
+            _ppid, exe, comm = info(start)
+        if not comm:
+            comm = os.path.basename(exe) if exe else "unknown"
+        result[start] = (exe or "unknown", comm)
+    return result
+
+
 def uid_for_pid(pid):
     try:
         return os.stat("/proc/{0}".format(pid)).st_uid
@@ -194,11 +302,28 @@ class NethogsDeltaTracker:
       so when they reappear their cumulative history is not re-counted.
     """
 
-    def __init__(self, exe_resolver=None):
+    def __init__(self, exe_resolver=None, grouper=None):
         self._prev = {}
         self._resolver = exe_resolver or resolve_exe
+        # Optional callable ``pids -> {pid: (exe, comm)}`` that maps each
+        # process to its application root (process-tree grouping).  When set,
+        # helper subprocesses are reported under the owning application.
+        self._grouper = grouper
+
+    def _app_map(self, samples):
+        if self._grouper is None:
+            return {}
+        try:
+            pids = [s.pid for s in samples if s.pid > 0]
+            if not pids:
+                return {}
+            return self._grouper(pids) or {}
+        except Exception:
+            # Grouping must never break accounting; fall back to per-process.
+            return {}
 
     def update(self, samples):
+        app_map = self._app_map(samples)
         aggregated = {}
         for sample in samples:
             if sample.pid <= 0:
@@ -216,8 +341,12 @@ class NethogsDeltaTracker:
             self._prev[key] = (rx, tx)
             if delta_rx <= 0 and delta_tx <= 0:
                 continue
-            exe = self._resolver(sample.pid, sample.name) or sample.name
-            comm = os.path.basename(exe) or os.path.basename(sample.name) or "unknown"
+            grouped = app_map.get(sample.pid)
+            if grouped is not None:
+                exe, comm = grouped
+            else:
+                exe = self._resolver(sample.pid, sample.name) or sample.name
+                comm = os.path.basename(exe) or os.path.basename(sample.name) or "unknown"
             agg_key = (exe, comm, sample.uid)
             acc = aggregated.setdefault(agg_key, [0, 0])
             acc[0] += delta_rx
@@ -237,11 +366,13 @@ class NethogsDeltaTracker:
 class NethogsBackend:
     """Capture traffic using the external ``nethogs`` tool in trace mode."""
 
-    def __init__(self, interval=1, devices=None, binary="nethogs", popen=None):
+    def __init__(self, interval=1, devices=None, binary="nethogs", popen=None,
+                 group_apps=True):
         self.interval = max(int(interval), 1)
         self.devices = list(devices or [])
         self.binary = binary
         self._popen = popen or subprocess.Popen
+        self.group_apps = group_apps
 
     def command(self):
         cmd = [
@@ -275,7 +406,8 @@ class NethogsBackend:
             raise BackendError("no se pudo ejecutar nethogs: {0}".format(exc))
 
         parser = NethogsTraceParser()
-        tracker = NethogsDeltaTracker()
+        grouper = (lambda pids: group_by_app_tree(pids)) if self.group_apps else None
+        tracker = NethogsDeltaTracker(grouper=grouper)
         tail = deque(maxlen=6)
         last_ts = time.time()
         try:
@@ -459,17 +591,21 @@ class EbpfBackend:
                 pass
 
 
-def make_backend(name, interval=1, devices=None, nethogs_bin="nethogs"):
+def make_backend(name, interval=1, devices=None, nethogs_bin="nethogs",
+                 group_apps=True):
     if name == "nethogs":
-        return NethogsBackend(interval=interval, devices=devices, binary=nethogs_bin)
+        return NethogsBackend(interval=interval, devices=devices,
+                              binary=nethogs_bin, group_apps=group_apps)
     if name == "ebpf":
         # Experimental: silently falls back to per-process accounting without
         # loopback filtering and with known double-counting issues.  Only use
-        # it explicitly with --backend ebpf.
+        # it explicitly with --backend ebpf.  (Process-tree grouping is not
+        # applied to this backend.)
         return EbpfBackend(interval=interval)
     if name == "auto":
         if shutil.which(nethogs_bin):
-            return NethogsBackend(interval=interval, devices=devices, binary=nethogs_bin)
+            return NethogsBackend(interval=interval, devices=devices,
+                                  binary=nethogs_bin, group_apps=group_apps)
         raise BackendError(
             "nethogs no está instalado; el backend eBPF cuenta también el "
             "tráfico de loopback y duplica bytes, así que no se usa como "
@@ -615,6 +751,14 @@ def build_arg_parser():
         action="store_true",
         help="no restar el payload del túnel de los procesos VPN",
     )
+    parser.add_argument(
+        "--no-app-grouping",
+        action="store_true",
+        help=(
+            "no agrupar el tráfico de subprocesos bajo la aplicación raíz "
+            "(árbol de procesos); cada proceso aparece por separado"
+        ),
+    )
     parser.add_argument("--log-level", default="INFO")
     return parser
 
@@ -644,6 +788,7 @@ def main(argv=None):
             interval=max(int(round(args.interval)), 1),
             devices=devices,
             nethogs_bin=args.nethogs_bin,
+            group_apps=not args.no_app_grouping,
         )
         vpn_adjuster = None
         if not args.no_vpn_adjust:
