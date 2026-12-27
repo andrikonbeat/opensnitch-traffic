@@ -180,6 +180,11 @@ shell / init / unobservable parent, so dependencies stay **encapsulated under
 their application** instead of appearing as separate rows. Disable with
 `--no-app-grouping`.
 
+The Consumo table is an **expandable tree**: expand an application to see each
+of its subprocesses with its own usage (download/upload/total; live mode shows
+per-subprocess rates). Selecting a subprocess row acts on the owning
+application.
+
 ### Rule management
 
 Block/allow actions create OpenSnitch rules named `050-ui-deny-<slug>` and

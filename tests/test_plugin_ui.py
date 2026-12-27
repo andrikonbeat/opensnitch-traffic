@@ -15,6 +15,9 @@ COMMON_DIR = os.path.join(ROOT, "common")
 for _path in (PLUGIN_DIR, COMMON_DIR):
     if _path not in sys.path:
         sys.path.insert(0, _path)
+# traffic_dialog's lib bootstrap prefers an installed lib dir over the repo
+# copy; force it to the repo's common/ so tests exercise the working tree.
+os.environ["OPENSNITCH_TRAFFIC_LIB"] = COMMON_DIR
 
 try:
     from PyQt5 import QtWidgets
@@ -32,6 +35,8 @@ except Exception as exc:  # pragma: no cover - environment without OpenSnitch/Qt
 
 EXE_FIREFOX = "/usr/lib/firefox/firefox"
 EXE_GHOSTTY = "/usr/bin/ghostty"
+EXE_GIT = "/usr/bin/git"
+EXE_GIT_HELPER = "/usr/lib/git-core/git-remote-http"
 
 
 class FakeBackend:
@@ -129,30 +134,37 @@ class TrafficDialogSmokeTest(unittest.TestCase):
         self.app.processEvents()
         self.tmpdir.cleanup()
 
+    def _select_row(self, index):
+        # QTreeWidget has no selectRow; select the top-level item at `index`.
+        item = self.dialog.table.topLevelItem(index)
+        if item is not None:
+            item.setSelected(True)
+            self.dialog.table.setCurrentItem(item)
+
     def test_refresh_live_mode_lists_apps_and_rates(self):
         self.dialog.refresh(rescan_pids=True)
-        self.assertEqual(self.dialog.table.rowCount(), 2)
+        self.assertEqual(self.dialog.table.topLevelItemCount(), 2)
         # firefox has higher live rate -> first row
-        first_exe = self.dialog.table.item(0, traffic_dialog.COL_APP).data(
-            traffic_dialog.QtCore.Qt.UserRole
+        first_exe = self.dialog.table.topLevelItem(0).data(
+            traffic_dialog.COL_APP, traffic_dialog.QtCore.Qt.UserRole
         )
         self.assertEqual(first_exe, EXE_FIREFOX)
         self.assertEqual(
-            self.dialog.table.item(0, traffic_dialog.COL_ACTION).text(), "Permitir"
+            self.dialog.table.topLevelItem(0).text(traffic_dialog.COL_ACTION), "Permitir"
         )
         # ghostty is allowed by profile -> block action
         exe_by_row = {
-            self.dialog.table.item(r, traffic_dialog.COL_APP).data(
-                traffic_dialog.QtCore.Qt.UserRole
+            self.dialog.table.topLevelItem(r).data(
+                traffic_dialog.COL_APP, traffic_dialog.QtCore.Qt.UserRole
             ): r
-            for r in range(self.dialog.table.rowCount())
+            for r in range(self.dialog.table.topLevelItemCount())
         }
         ghostty_row = exe_by_row[EXE_GHOSTTY]
         self.assertEqual(
-            self.dialog.table.item(ghostty_row, traffic_dialog.COL_ACTION).text(), "Bloquear"
+            self.dialog.table.topLevelItem(ghostty_row).text(traffic_dialog.COL_ACTION), "Bloquear"
         )
         self.assertEqual(
-            self.dialog.table.item(ghostty_row, traffic_dialog.COL_STATE).text(), "Permitida"
+            self.dialog.table.topLevelItem(ghostty_row).text(traffic_dialog.COL_STATE), "Permitida"
         )
         self.assertIn("KiB", self.dialog.card_today.value_label.text())
         self.assertIn("/s", self.dialog.card_live.value_label.text())
@@ -160,12 +172,12 @@ class TrafficDialogSmokeTest(unittest.TestCase):
     def test_selection_enables_primary_button(self):
         self.dialog.refresh(rescan_pids=True)
         exe_by_row = {
-            self.dialog.table.item(r, traffic_dialog.COL_APP).data(
-                traffic_dialog.QtCore.Qt.UserRole
+            self.dialog.table.topLevelItem(r).data(
+                traffic_dialog.COL_APP, traffic_dialog.QtCore.Qt.UserRole
             ): r
-            for r in range(self.dialog.table.rowCount())
+            for r in range(self.dialog.table.topLevelItemCount())
         }
-        self.dialog.table.selectRow(exe_by_row[EXE_FIREFOX])
+        self._select_row(exe_by_row[EXE_FIREFOX])
         self.app.processEvents()
         # firefox is blocked by profile -> primary action is "Permitir"
         self.assertEqual(self.dialog.primary_button.text(), "Permitir")
@@ -174,17 +186,17 @@ class TrafficDialogSmokeTest(unittest.TestCase):
     def test_rules_button_enabled_only_with_matching_rules(self):
         self.dialog.refresh(rescan_pids=True)
         exe_by_row = {
-            self.dialog.table.item(r, traffic_dialog.COL_APP).data(
-                traffic_dialog.QtCore.Qt.UserRole
+            self.dialog.table.topLevelItem(r).data(
+                traffic_dialog.COL_APP, traffic_dialog.QtCore.Qt.UserRole
             ): r
-            for r in range(self.dialog.table.rowCount())
+            for r in range(self.dialog.table.topLevelItemCount())
         }
         # ghostty has the "100-allow-ghostty" rule -> rules button enabled
-        self.dialog.table.selectRow(exe_by_row[EXE_GHOSTTY])
+        self._select_row(exe_by_row[EXE_GHOSTTY])
         self.app.processEvents()
         self.assertTrue(self.dialog.rules_button.isEnabled())
         # firefox has no matching rule -> rules button disabled
-        self.dialog.table.selectRow(exe_by_row[EXE_FIREFOX])
+        self._select_row(exe_by_row[EXE_FIREFOX])
         self.app.processEvents()
         self.assertFalse(self.dialog.rules_button.isEnabled())
 
@@ -260,15 +272,18 @@ class TrafficDialogSmokeTest(unittest.TestCase):
     def test_action_cell_click_blocks_allowed_app(self):
         self.dialog.refresh(rescan_pids=True)
         exe_by_row = {
-            self.dialog.table.item(r, traffic_dialog.COL_APP).data(
-                traffic_dialog.QtCore.Qt.UserRole
+            self.dialog.table.topLevelItem(r).data(
+                traffic_dialog.COL_APP, traffic_dialog.QtCore.Qt.UserRole
             ): r
-            for r in range(self.dialog.table.rowCount())
+            for r in range(self.dialog.table.topLevelItemCount())
         }
         ghostty_row = exe_by_row[EXE_GHOSTTY]
-        self.dialog.table.selectRow(ghostty_row)
+        self._select_row(ghostty_row)
         self.dialog._confirm = lambda title, text: True
-        self.dialog._on_cell_clicked(ghostty_row, traffic_dialog.COL_ACTION)
+        action_index = self.dialog.table.model().index(
+            ghostty_row, traffic_dialog.COL_ACTION
+        )
+        self.dialog._on_item_clicked(action_index)
         self.assertEqual(len(self.backend.added), 1)
         self.assertEqual(self.backend.added[0].action, "deny")
 
@@ -289,7 +304,7 @@ class TrafficDialogSmokeTest(unittest.TestCase):
         self.dialog.refresh(rescan_pids=False)
 
         # The filter drives the table...
-        self.assertEqual(self.dialog.table.rowCount(), 0)
+        self.assertEqual(self.dialog.table.topLevelItemCount(), 0)
         # ...but the summary cards are fixed and must not follow it.
         self.assertEqual(self.dialog.card_range.value_label.text(), week_value)
         self.assertEqual(self.dialog.card_range.title_label.text(), "Últimos 7 días")
@@ -301,7 +316,7 @@ class TrafficDialogSmokeTest(unittest.TestCase):
         )
         try:
             dialog.refresh(rescan_pids=False)
-            self.assertEqual(dialog.table.rowCount(), 0)
+            self.assertEqual(dialog.table.topLevelItemCount(), 0)
             self.assertIn("Sin datos del colector", dialog.status_label.text())
         finally:
             dialog.close()
@@ -317,10 +332,10 @@ class TrafficDialogSmokeTest(unittest.TestCase):
         conn.close()
         self.dialog.refresh(rescan_pids=True)
         exe_by_row = {
-            self.dialog.table.item(r, traffic_dialog.COL_APP).data(
-                traffic_dialog.QtCore.Qt.UserRole
+            self.dialog.table.topLevelItem(r).data(
+                traffic_dialog.COL_APP, traffic_dialog.QtCore.Qt.UserRole
             ): r
-            for r in range(self.dialog.table.rowCount())
+            for r in range(self.dialog.table.topLevelItemCount())
         }
         self.assertIn("/usr/bin/opensnitchd", exe_by_row)
         # The inline warning label was removed; the critical-process warning
@@ -339,12 +354,12 @@ class TrafficDialogSmokeTest(unittest.TestCase):
     def test_context_menu_and_rules_dialog_do_not_crash(self):
         self.dialog.refresh(rescan_pids=True)
         exe_by_row = {
-            self.dialog.table.item(r, traffic_dialog.COL_APP).data(
-                traffic_dialog.QtCore.Qt.UserRole
+            self.dialog.table.topLevelItem(r).data(
+                traffic_dialog.COL_APP, traffic_dialog.QtCore.Qt.UserRole
             ): r
-            for r in range(self.dialog.table.rowCount())
+            for r in range(self.dialog.table.topLevelItemCount())
         }
-        self.dialog.table.selectRow(exe_by_row[EXE_GHOSTTY])
+        self._select_row(exe_by_row[EXE_GHOSTTY])
         self.dialog._selected_exe = EXE_GHOSTTY
         calls = []
         self.dialog._info = lambda title, text: calls.append((title, text))
@@ -527,6 +542,111 @@ class PluginConfigureTest(unittest.TestCase):
         self.assertNotIn("Consumo", texts)
         parent.close()
         parent.deleteLater()
+
+
+@unittest.skipUnless(_UI_AVAILABLE, "PyQt5/OpenSnitch not available: {0}".format(
+    "" if _UI_AVAILABLE else _UI_IMPORT_ERROR))
+class SubprocessTreeTest(unittest.TestCase):
+    """The Consumo table is an expandable app -> subprocess tree."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmpdir.name, "usage.sqlite")
+        conn = traffic_db.connect(self.db_path)
+        store = traffic_db.Store(conn)
+        now = time.time()
+        store.record_events(
+            [
+                SimpleNamespace(exe=EXE_GIT, comm="git", uid=1000, rx=100, tx=50,
+                                app=EXE_GIT),
+                SimpleNamespace(exe=EXE_GIT_HELPER, comm="git-remote-http", uid=1000,
+                                rx=200, tx=50, app=EXE_GIT),
+                SimpleNamespace(exe=EXE_FIREFOX, comm="firefox", uid=1000, rx=50, tx=10,
+                                app=EXE_FIREFOX),
+            ],
+            now,
+            interval_seconds=1.0,
+        )
+        conn.close()
+        self.backend = FakeBackend([])
+        self.dialog = traffic_dialog.TrafficDialog(
+            backend=self.backend, db_path=self.db_path
+        )
+
+    def tearDown(self):
+        self.dialog.close()
+        self.dialog.deleteLater()
+        self.app.processEvents()
+        self.tmpdir.cleanup()
+
+    def _refresh_today(self):
+        index = self.dialog.mode_combo.findData("today")
+        self.dialog.mode_combo.setCurrentIndex(index)
+        self.dialog.refresh(rescan_pids=False)
+
+    def _tree(self):
+        return {
+            self.dialog.table.topLevelItem(i).data(
+                traffic_dialog.COL_APP, traffic_dialog.QtCore.Qt.UserRole
+            ): self.dialog.table.topLevelItem(i)
+            for i in range(self.dialog.table.topLevelItemCount())
+        }
+
+    def test_apps_group_their_subprocesses(self):
+        self._refresh_today()
+        tree = self._tree()
+        self.assertEqual(set(tree), {EXE_GIT, EXE_FIREFOX})
+        # git owns two process rows (itself + helper) -> expandable.
+        git = tree[EXE_GIT]
+        self.assertEqual(git.childCount(), 2)
+        child_comms = {
+            git.child(i).text(traffic_dialog.COL_APP) for i in range(git.childCount())
+        }
+        self.assertEqual(child_comms, {"git", "git-remote-http"})
+        # A single-process app has no children (it would duplicate its row).
+        self.assertEqual(tree[EXE_FIREFOX].childCount(), 0)
+
+    def test_subprocess_row_shows_its_own_usage(self):
+        self._refresh_today()
+        git = self._tree()[EXE_GIT]
+        by_comm = {
+            git.child(i).text(traffic_dialog.COL_APP): git.child(i)
+            for i in range(git.childCount())
+        }
+        helper = by_comm["git-remote-http"]
+        # 200 rx + 50 tx = 250 total for the helper alone.
+        self.assertEqual(helper.text(traffic_dialog.COL_TOTAL), "250 B")
+        self.assertEqual(helper.text(traffic_dialog.COL_DOWN), "200 B")
+        self.assertEqual(helper.text(traffic_dialog.COL_UP), "50 B")
+        # Subprocess rows carry no state/action; those belong to the app.
+        self.assertEqual(helper.text(traffic_dialog.COL_STATE), "")
+        self.assertEqual(helper.text(traffic_dialog.COL_ACTION), "")
+        # The app row aggregates both subprocesses.
+        self.assertEqual(git.text(traffic_dialog.COL_TOTAL), "400 B")  # 150 + 250
+
+    def test_expanded_state_survives_refresh(self):
+        self._refresh_today()
+        self._tree()[EXE_GIT].setExpanded(True)
+        self.dialog.refresh(rescan_pids=False)
+        self.assertTrue(self._tree()[EXE_GIT].isExpanded())
+
+    def test_selecting_subprocess_selects_owning_app(self):
+        self._refresh_today()
+        git = self._tree()[EXE_GIT]
+        git.setExpanded(True)
+        helper = None
+        for i in range(git.childCount()):
+            if git.child(i).text(traffic_dialog.COL_APP) == "git-remote-http":
+                helper = git.child(i)
+        self.assertIsNotNone(helper)
+        helper.setSelected(True)
+        self.app.processEvents()
+        # The action buttons act on the owning application (git).
+        self.assertTrue(self.dialog.primary_button.isEnabled())
 
 
 if __name__ == "__main__":

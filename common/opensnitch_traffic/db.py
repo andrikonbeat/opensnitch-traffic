@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS usage_minute (
     exe TEXT NOT NULL,
     comm TEXT NOT NULL DEFAULT '',
     uid INTEGER NOT NULL DEFAULT -1,
+    app TEXT NOT NULL DEFAULT '',
     rx_bytes INTEGER NOT NULL DEFAULT 0,
     tx_bytes INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (bucket, exe, comm, uid)
@@ -27,6 +28,7 @@ CREATE TABLE IF NOT EXISTS usage_daily (
     exe TEXT NOT NULL,
     comm TEXT NOT NULL DEFAULT '',
     uid INTEGER NOT NULL DEFAULT -1,
+    app TEXT NOT NULL DEFAULT '',
     rx_bytes INTEGER NOT NULL DEFAULT 0,
     tx_bytes INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, exe, comm, uid)
@@ -39,12 +41,17 @@ CREATE TABLE IF NOT EXISTS usage_live (
     exe TEXT NOT NULL,
     comm TEXT NOT NULL DEFAULT '',
     uid INTEGER NOT NULL DEFAULT -1,
+    app TEXT NOT NULL DEFAULT '',
     rx_rate REAL NOT NULL DEFAULT 0,
     tx_rate REAL NOT NULL DEFAULT 0,
     updated INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (exe, comm, uid)
 ) WITHOUT ROWID;
 """
+
+# Tables that carry the per-process ``app`` attribution column.  Used by the
+# lightweight ALTER migration for databases created before the column existed.
+_APP_COLUMN_TABLES = ("usage_minute", "usage_daily", "usage_live")
 
 
 def local_day(ts):
@@ -108,44 +115,63 @@ def connect_readonly(db_path=DEFAULT_DB_PATH):
     return _open(db_path, readonly=True)
 
 
+def _migrate_app_column(conn):
+    """Add the ``app`` column to databases created before it existed.
+
+    ``app`` holds the executable of the top-level application that owns each
+    process row, so the UI can roll subprocesses up under their application
+    while still showing per-subprocess usage.  Older rows keep ``''`` and are
+    treated as top-level (app == exe) by the queries.
+    """
+    for table in _APP_COLUMN_TABLES:
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info({0})".format(table))
+        }
+        if columns and "app" not in columns:
+            conn.execute(
+                "ALTER TABLE {0} ADD COLUMN app TEXT NOT NULL DEFAULT ''".format(table)
+            )
+
+
 def init_db(conn):
     conn.executescript(SCHEMA)
+    _migrate_app_column(conn)
     conn.execute("PRAGMA journal_mode = DELETE")
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.commit()
 
 
-def _upsert_event(conn, bucket, day, exe, comm, uid, rx, tx, rx_rate, tx_rate, ts):
+def _upsert_event(conn, bucket, day, exe, comm, uid, app, rx, tx, rx_rate, tx_rate, ts):
     conn.execute(
         """
-        INSERT INTO usage_minute (bucket, exe, comm, uid, rx_bytes, tx_bytes)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO usage_minute (bucket, exe, comm, uid, app, rx_bytes, tx_bytes)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(bucket, exe, comm, uid) DO UPDATE SET
             rx_bytes = rx_bytes + excluded.rx_bytes,
             tx_bytes = tx_bytes + excluded.tx_bytes
         """,
-        (bucket, exe, comm, uid, rx, tx),
+        (bucket, exe, comm, uid, app, rx, tx),
     )
     conn.execute(
         """
-        INSERT INTO usage_daily (day, exe, comm, uid, rx_bytes, tx_bytes)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO usage_daily (day, exe, comm, uid, app, rx_bytes, tx_bytes)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(day, exe, comm, uid) DO UPDATE SET
             rx_bytes = rx_bytes + excluded.rx_bytes,
             tx_bytes = tx_bytes + excluded.tx_bytes
         """,
-        (day, exe, comm, uid, rx, tx),
+        (day, exe, comm, uid, app, rx, tx),
     )
     conn.execute(
         """
-        INSERT INTO usage_live (exe, comm, uid, rx_rate, tx_rate, updated)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO usage_live (exe, comm, uid, app, rx_rate, tx_rate, updated)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(exe, comm, uid) DO UPDATE SET
             rx_rate = excluded.rx_rate,
             tx_rate = excluded.tx_rate,
             updated = excluded.updated
         """,
-        (exe, comm, uid, rx_rate, tx_rate, ts),
+        (exe, comm, uid, app, rx_rate, tx_rate, ts),
     )
 
 
@@ -158,10 +184,12 @@ class Store:
         self._last_prune = 0
 
     def record_events(self, events, ts, interval_seconds=1.0, prune=True):
-        """Persist per-app deltas observed during the last interval.
+        """Persist per-process deltas observed during the last interval.
 
-        Each event must provide ``exe``, ``comm``, ``uid``, ``rx`` and ``tx``.
-        The live rate is stored in bytes per second.
+        Each event must provide ``exe``, ``comm``, ``uid``, ``rx`` and ``tx``;
+        ``app`` (optional) names the top-level application that owns the
+        process and defaults to ``exe`` when absent.  The live rate is stored
+        in bytes per second.
         """
         interval = max(float(interval_seconds), 0.001)
         bucket = minute_bucket(ts)
@@ -176,6 +204,7 @@ class Store:
                 exe = getattr(ev, "exe", "") or getattr(ev, "comm", "") or "unknown"
                 comm = getattr(ev, "comm", "") or os.path.basename(exe)
                 uid = int(getattr(ev, "uid", -1))
+                app = getattr(ev, "app", "") or exe
                 _upsert_event(
                     self.conn,
                     bucket,
@@ -183,6 +212,7 @@ class Store:
                     exe,
                     comm,
                     uid,
+                    app,
                     max(rx, 0),
                     max(tx, 0),
                     max(rx, 0) / interval,
@@ -212,7 +242,49 @@ class Store:
 
 
 def query_range_by_app(conn, start_day, end_day):
-    """Aggregate usage per executable between two local days, inclusive."""
+    """Aggregate usage per application between two local days, inclusive.
+
+    Rows are grouped by the owning application (``app`` column).  Legacy rows
+    without an ``app`` value are treated as top-level (their own ``exe``).
+    Each result keeps the ``exe`` field pointing at the application root so
+    existing consumers (rules, labels) keep working unchanged.
+    """
+    rows = conn.execute(
+        """
+        SELECT COALESCE(NULLIF(app, ''), exe) AS app,
+               MAX(comm) AS comm,
+               MAX(uid) AS uid,
+               SUM(rx_bytes) AS rx_bytes,
+               SUM(tx_bytes) AS tx_bytes,
+               SUM(rx_bytes + tx_bytes) AS total_bytes
+        FROM usage_daily
+        WHERE day >= ? AND day <= ?
+        GROUP BY COALESCE(NULLIF(app, ''), exe)
+        ORDER BY total_bytes DESC, COALESCE(NULLIF(app, ''), exe) ASC
+        """,
+        (start_day, end_day),
+    ).fetchall()
+    return [
+        {
+            "exe": r["app"],
+            "app": r["app"],
+            "comm": r["comm"] or os.path.basename(r["app"] or ""),
+            "uid": r["uid"] if r["uid"] is not None else -1,
+            "rx_bytes": int(r["rx_bytes"] or 0),
+            "tx_bytes": int(r["tx_bytes"] or 0),
+            "total_bytes": int(r["total_bytes"] or 0),
+        }
+        for r in rows
+    ]
+
+
+def query_app_processes(conn, app, start_day, end_day):
+    """Return per-subprocess rows owned by ``app`` between two days.
+
+    Each row is one distinct process executable (``exe``/``comm``/``uid``)
+    that ran under the application root ``app``.  The application's own rows
+    (``exe == app``) are included so the tree shows the root process too.
+    """
     rows = conn.execute(
         """
         SELECT exe,
@@ -223,13 +295,51 @@ def query_range_by_app(conn, start_day, end_day):
                SUM(rx_bytes + tx_bytes) AS total_bytes
         FROM usage_daily
         WHERE day >= ? AND day <= ?
-        GROUP BY exe
+          AND COALESCE(NULLIF(app, ''), exe) = ?
+        GROUP BY exe, comm, uid
         ORDER BY total_bytes DESC, exe ASC
+        """,
+        (start_day, end_day, app),
+    ).fetchall()
+    return [
+        {
+            "exe": r["exe"],
+            "comm": r["comm"] or os.path.basename(r["exe"] or ""),
+            "uid": r["uid"] if r["uid"] is not None else -1,
+            "rx_bytes": int(r["rx_bytes"] or 0),
+            "tx_bytes": int(r["tx_bytes"] or 0),
+            "total_bytes": int(r["total_bytes"] or 0),
+        }
+        for r in rows
+    ]
+
+
+def query_all_app_processes(conn, start_day, end_day):
+    """Return every per-subprocess row between two days, with its app.
+
+    One query for the whole tree: each row carries the owning application
+    (``app``) so the UI can group subprocesses under their application
+    without one query per app.
+    """
+    rows = conn.execute(
+        """
+        SELECT COALESCE(NULLIF(app, ''), exe) AS app,
+               exe,
+               MAX(comm) AS comm,
+               MAX(uid) AS uid,
+               SUM(rx_bytes) AS rx_bytes,
+               SUM(tx_bytes) AS tx_bytes,
+               SUM(rx_bytes + tx_bytes) AS total_bytes
+        FROM usage_daily
+        WHERE day >= ? AND day <= ?
+        GROUP BY COALESCE(NULLIF(app, ''), exe), exe, comm, uid
+        ORDER BY app ASC, total_bytes DESC, exe ASC
         """,
         (start_day, end_day),
     ).fetchall()
     return [
         {
+            "app": r["app"],
             "exe": r["exe"],
             "comm": r["comm"] or os.path.basename(r["exe"] or ""),
             "uid": r["uid"] if r["uid"] is not None else -1,
@@ -284,9 +394,11 @@ def query_app_daily(conn, exe, start_day, end_day):
 
 
 def query_live(conn, now=None, stale_after=3.0):
-    """Return current RX/TX rates (bytes/s) per executable.
+    """Return current RX/TX rates (bytes/s) per application.
 
     Rows older than ``stale_after`` seconds are treated as idle and omitted.
+    Rates of all subprocesses of an application are summed under its root
+    (``app`` column; legacy rows fall back to their own ``exe``).
     """
     import time
 
@@ -295,11 +407,11 @@ def query_live(conn, now=None, stale_after=3.0):
     cutoff = int(now - stale_after)
     rows = conn.execute(
         """
-        SELECT exe,
+        SELECT COALESCE(NULLIF(app, ''), exe) AS app,
                SUM(CASE WHEN updated >= ? THEN rx_rate ELSE 0 END) AS rx_rate,
                SUM(CASE WHEN updated >= ? THEN tx_rate ELSE 0 END) AS tx_rate
         FROM usage_live
-        GROUP BY exe
+        GROUP BY COALESCE(NULLIF(app, ''), exe)
         """,
         (cutoff, cutoff),
     ).fetchall()
@@ -309,7 +421,84 @@ def query_live(conn, now=None, stale_after=3.0):
         tx_rate = float(r["tx_rate"] or 0.0)
         if rx_rate <= 0 and tx_rate <= 0:
             continue
-        result[r["exe"]] = {"rx_rate": rx_rate, "tx_rate": tx_rate}
+        result[r["app"]] = {"rx_rate": rx_rate, "tx_rate": tx_rate}
+    return result
+
+
+def query_live_processes(conn, app, now=None, stale_after=3.0):
+    """Return per-subprocess live rates owned by ``app``.
+
+    Used by the expandable tree to show what each subprocess of an
+    application is transferring right now.
+    """
+    import time
+
+    if now is None:
+        now = time.time()
+    cutoff = int(now - stale_after)
+    rows = conn.execute(
+        """
+        SELECT exe,
+               MAX(comm) AS comm,
+               MAX(uid) AS uid,
+               SUM(CASE WHEN updated >= ? THEN rx_rate ELSE 0 END) AS rx_rate,
+               SUM(CASE WHEN updated >= ? THEN tx_rate ELSE 0 END) AS tx_rate
+        FROM usage_live
+        WHERE COALESCE(NULLIF(app, ''), exe) = ?
+        GROUP BY exe, comm, uid
+        """,
+        (cutoff, cutoff, app),
+    ).fetchall()
+    result = []
+    for r in rows:
+        rx_rate = float(r["rx_rate"] or 0.0)
+        tx_rate = float(r["tx_rate"] or 0.0)
+        if rx_rate <= 0 and tx_rate <= 0:
+            continue
+        result.append({
+            "exe": r["exe"],
+            "comm": r["comm"] or os.path.basename(r["exe"] or ""),
+            "uid": r["uid"] if r["uid"] is not None else -1,
+            "rx_rate": rx_rate,
+            "tx_rate": tx_rate,
+        })
+    return result
+
+
+def query_all_live_processes(conn, now=None, stale_after=3.0):
+    """Return per-subprocess live rates for every application (one query)."""
+    import time
+
+    if now is None:
+        now = time.time()
+    cutoff = int(now - stale_after)
+    rows = conn.execute(
+        """
+        SELECT COALESCE(NULLIF(app, ''), exe) AS app,
+               exe,
+               MAX(comm) AS comm,
+               MAX(uid) AS uid,
+               SUM(CASE WHEN updated >= ? THEN rx_rate ELSE 0 END) AS rx_rate,
+               SUM(CASE WHEN updated >= ? THEN tx_rate ELSE 0 END) AS tx_rate
+        FROM usage_live
+        GROUP BY COALESCE(NULLIF(app, ''), exe), exe, comm, uid
+        """,
+        (cutoff, cutoff),
+    ).fetchall()
+    result = []
+    for r in rows:
+        rx_rate = float(r["rx_rate"] or 0.0)
+        tx_rate = float(r["tx_rate"] or 0.0)
+        if rx_rate <= 0 and tx_rate <= 0:
+            continue
+        result.append({
+            "app": r["app"],
+            "exe": r["exe"],
+            "comm": r["comm"] or os.path.basename(r["exe"] or ""),
+            "uid": r["uid"] if r["uid"] is not None else -1,
+            "rx_rate": rx_rate,
+            "tx_rate": tx_rate,
+        })
     return result
 
 

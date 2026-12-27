@@ -54,6 +54,9 @@ class Event:
     uid: int
     rx: int
     tx: int
+    # Executable of the top-level application that owns this process.  Empty
+    # for ungrouped backends; the store then defaults app to exe.
+    app: str = ""
 
 
 @dataclass
@@ -341,13 +344,15 @@ class NethogsDeltaTracker:
             self._prev[key] = (rx, tx)
             if delta_rx <= 0 and delta_tx <= 0:
                 continue
+            # Per-subprocess accounting: each process keeps its own
+            # executable, and the process-tree grouper attributes it to the
+            # top-level application (``app``) that owns it.  Without a
+            # grouper the process is its own application root.
+            exe = self._resolver(sample.pid, sample.name) or sample.name
+            comm = os.path.basename(exe) or os.path.basename(sample.name) or "unknown"
             grouped = app_map.get(sample.pid)
-            if grouped is not None:
-                exe, comm = grouped
-            else:
-                exe = self._resolver(sample.pid, sample.name) or sample.name
-                comm = os.path.basename(exe) or os.path.basename(sample.name) or "unknown"
-            agg_key = (exe, comm, sample.uid)
+            app = grouped[0] if grouped and grouped[0] else exe
+            agg_key = (exe, comm, sample.uid, app)
             acc = aggregated.setdefault(agg_key, [0, 0])
             acc[0] += delta_rx
             acc[1] += delta_tx
@@ -357,7 +362,8 @@ class NethogsDeltaTracker:
         # nethogs lists the process again.
 
         return [
-            Event(exe=key[0], comm=key[1], uid=key[2], rx=values[0], tx=values[1])
+            Event(exe=key[0], comm=key[1], uid=key[2], app=key[3],
+                  rx=values[0], tx=values[1])
             for key, values in aggregated.items()
             if values[0] > 0 or values[1] > 0
         ]
@@ -689,7 +695,8 @@ class VpnTunnelAdjuster:
                 if rx <= 0 and tx <= 0:
                     continue
                 event = Event(
-                    exe=event.exe, comm=event.comm, uid=event.uid, rx=rx, tx=tx
+                    exe=event.exe, comm=event.comm, uid=event.uid, app=event.app,
+                    rx=rx, tx=tx
                 )
             adjusted.append(event)
         return adjusted

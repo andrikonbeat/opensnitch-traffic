@@ -5,8 +5,13 @@ import unittest
 from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_COMMON = os.path.join(REPO_ROOT, "common")
 sys.path.insert(0, os.path.join(REPO_ROOT, "collector"))
-sys.path.insert(0, os.path.join(REPO_ROOT, "common"))
+sys.path.insert(0, _COMMON)
+# The collector's bootstrap prefers an installed lib dir over the repo copy.
+# Force it to the repo's common/ so tests always exercise the working tree
+# code, never a stale /usr/local/lib/opensnitch-traffic install.
+os.environ["OPENSNITCH_TRAFFIC_LIB"] = _COMMON
 
 import opensnitch_trafficd as daemon  # noqa: E402
 from opensnitch_traffic import db  # noqa: E402
@@ -147,11 +152,16 @@ class DeltaTrackerTests(unittest.TestCase):
     def test_grouper_merges_subprocesses_under_app_root(self):
         # Two Chrome PIDs (one reported with a full command line) mapped by the
         # grouper to the same application root must aggregate into one event.
+        # The exe_resolver simulates /proc/<pid>/exe for both PIDs, as a live
+        # system would provide.
         grouper = lambda pids: {
             10: ("/opt/google/chrome/chrome", "chrome"),
             11: ("/opt/google/chrome/chrome", "chrome"),
         }
-        tracker = daemon.NethogsDeltaTracker(grouper=grouper)
+        tracker = daemon.NethogsDeltaTracker(
+            exe_resolver=lambda pid, fb: "/opt/google/chrome/chrome",
+            grouper=grouper,
+        )
         tracker.update([
             daemon.RawSample("/opt/google/chrome/chrome", 10, 1000, 0, 0),
             daemon.RawSample("/opt/google/chrome/chrome --type=renderer", 11, 1000, 0, 0),
@@ -163,6 +173,7 @@ class DeltaTrackerTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].exe, "/opt/google/chrome/chrome")
         self.assertEqual(events[0].comm, "chrome")
+        self.assertEqual(events[0].app, "/opt/google/chrome/chrome")
         self.assertEqual(events[0].rx, 100)  # 50 + 50
         self.assertEqual(events[0].tx, 300)  # 100 + 200
 
@@ -418,7 +429,8 @@ class ProcessTreeGroupingTests(unittest.TestCase):
             side_effect=lambda pid: tree.get(pid, (None, None, None)),
         ):
             tracker = daemon.NethogsDeltaTracker(
-                grouper=lambda pids: daemon.group_by_app_tree(pids)
+                exe_resolver=lambda pid, fb: tree.get(pid, (None, None, None))[1] or fb,
+                grouper=lambda pids: daemon.group_by_app_tree(pids),
             )
             tracker.update([
                 daemon.RawSample("/opt/google/chrome/chrome", 10, 1000, 0, 0),
@@ -432,6 +444,42 @@ class ProcessTreeGroupingTests(unittest.TestCase):
         self.assertEqual(events[0].exe, "/opt/google/chrome/chrome")
         self.assertEqual(events[0].rx, 100)
         self.assertEqual(events[0].tx, 300)
+
+    def test_distinct_subprocesses_stay_separate_rows(self):
+        # git + its git-remote-http helper: different executables, so each
+        # keeps its own row (per-subprocess usage), both attributed to git.
+        tree = {
+            20: (10, "/usr/bin/git", "git"),
+            21: (20, "/usr/lib/git-core/git-remote-http", "git-remote-http"),
+            10: (1, "/usr/bin/bash", "bash"),
+        }
+        with mock.patch.object(
+            daemon, "read_proc_info",
+            side_effect=lambda pid: tree.get(pid, (None, None, None)),
+        ):
+            tracker = daemon.NethogsDeltaTracker(
+                exe_resolver=lambda pid, fb: tree.get(pid, (None, None, None))[1] or fb,
+                grouper=lambda pids: daemon.group_by_app_tree(pids),
+            )
+            tracker.update([
+                daemon.RawSample("/usr/bin/git", 20, 1000, 0, 0),
+                daemon.RawSample("git-remote-http", 21, 1000, 0, 0),
+            ])
+            events = tracker.update([
+                daemon.RawSample("/usr/bin/git", 20, 1000, 10, 5),
+                daemon.RawSample("git-remote-http", 21, 1000, 20, 5),
+            ])
+        self.assertEqual(len(events), 2)
+        by_exe = {e.exe: e for e in events}
+        self.assertEqual(by_exe["/usr/bin/git"].app, "/usr/bin/git")
+        # RawSample order is (name, pid, uid, tx, rx): git got tx=10, rx=5.
+        self.assertEqual(by_exe["/usr/bin/git"].tx, 10)
+        self.assertEqual(by_exe["/usr/bin/git"].rx, 5)
+        self.assertEqual(
+            by_exe["/usr/lib/git-core/git-remote-http"].app, "/usr/bin/git"
+        )
+        self.assertEqual(by_exe["/usr/lib/git-core/git-remote-http"].tx, 20)
+        self.assertEqual(by_exe["/usr/lib/git-core/git-remote-http"].rx, 5)
 
 
 class CollectorTests(unittest.TestCase):

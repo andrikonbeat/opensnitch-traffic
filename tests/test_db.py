@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -6,11 +7,16 @@ from collections import namedtuple
 from datetime import datetime
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(REPO_ROOT, "common"))
+_COMMON = os.path.join(REPO_ROOT, "common")
+sys.path.insert(0, _COMMON)
+# Keep tests on the working-tree code even if the collector bootstrap runs.
+os.environ.setdefault("OPENSNITCH_TRAFFIC_LIB", _COMMON)
 
 from opensnitch_traffic import db  # noqa: E402
 
 Event = namedtuple("Event", "exe comm uid rx tx")
+# Events carrying the owning-application attribution (process-tree grouping).
+EventApp = namedtuple("EventApp", "exe comm uid rx tx app")
 
 
 def ts_for(year, month, day, hour=12, minute=0, second=0):
@@ -142,9 +148,132 @@ class DbTests(unittest.TestCase):
             totals = db.query_range_totals(ro, "2026-12-20", "2026-12-20")
             self.assertEqual(totals["total_bytes"], 30)
             with self.assertRaises(Exception):
-                ro.execute("INSERT INTO usage_daily VALUES ('x','y','z',0,1,1)")
+                ro.execute(
+                    "INSERT INTO usage_daily VALUES ('x','y','z','',0,1,1)"
+                )
         finally:
             ro.close()
+
+    def test_app_column_groups_subprocesses_under_app(self):
+        ts = ts_for(2026, 12, 20, 10, 0, 0)
+        events = [
+            EventApp("/usr/bin/git", "git", 1000, 100, 50, "/usr/bin/git"),
+            EventApp(
+                "/usr/lib/git-core/git-remote-http", "git-remote-http",
+                1000, 200, 50, "/usr/bin/git",
+            ),
+        ]
+        self.store.record_events(events, ts, interval_seconds=1.0)
+
+        # One app-level row: git owns both subprocess rows.
+        rows = db.query_range_by_app(self.conn, "2026-12-20", "2026-12-20")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["exe"], "/usr/bin/git")
+        self.assertEqual(rows[0]["app"], "/usr/bin/git")
+        self.assertEqual(rows[0]["total_bytes"], 400)  # 150 + 250
+
+        # Two per-subprocess rows under the same app.
+        procs = db.query_app_processes(self.conn, "/usr/bin/git", "2026-12-20", "2026-12-20")
+        self.assertEqual(len(procs), 2)
+        by_exe = {p["exe"]: p for p in procs}
+        self.assertEqual(by_exe["/usr/bin/git"]["total_bytes"], 150)
+        self.assertEqual(by_exe["/usr/lib/git-core/git-remote-http"]["total_bytes"], 250)
+
+    def test_app_defaults_to_exe_without_grouping(self):
+        ts = ts_for(2026, 12, 20, 10, 0, 0)
+        self.store.record_events([Event("/usr/bin/app", "app", 1000, 10, 20)], ts)
+        rows = db.query_range_by_app(self.conn, "2026-12-20", "2026-12-20")
+        self.assertEqual(rows[0]["app"], "/usr/bin/app")
+        procs = db.query_app_processes(self.conn, "/usr/bin/app", "2026-12-20", "2026-12-20")
+        self.assertEqual(len(procs), 1)
+        self.assertEqual(procs[0]["exe"], "/usr/bin/app")
+
+    def test_query_all_app_processes_one_query_for_the_tree(self):
+        ts = ts_for(2026, 12, 20, 10, 0, 0)
+        events = [
+            EventApp("/usr/bin/git", "git", 1000, 100, 50, "/usr/bin/git"),
+            EventApp(
+                "/usr/lib/git-core/git-remote-http", "git-remote-http",
+                1000, 200, 50, "/usr/bin/git",
+            ),
+            EventApp("/usr/bin/curl", "curl", 1000, 10, 5, "/usr/bin/curl"),
+        ]
+        self.store.record_events(events, ts, interval_seconds=1.0)
+        rows = db.query_all_app_processes(self.conn, "2026-12-20", "2026-12-20")
+        self.assertEqual(len(rows), 3)
+        by_app = {}
+        for row in rows:
+            by_app.setdefault(row["app"], []).append(row["exe"])
+        self.assertEqual(sorted(by_app["/usr/bin/git"]), sorted([
+            "/usr/bin/git", "/usr/lib/git-core/git-remote-http",
+        ]))
+        self.assertEqual(by_app["/usr/bin/curl"], ["/usr/bin/curl"])
+
+    def test_live_processes_per_subprocess(self):
+        ts = ts_for(2026, 12, 20, 10, 0, 0)
+        events = [
+            EventApp("/usr/bin/git", "git", 1000, 2048, 1024, "/usr/bin/git"),
+            EventApp(
+                "/usr/lib/git-core/git-remote-http", "git-remote-http",
+                1000, 1024, 0, "/usr/bin/git",
+            ),
+        ]
+        self.store.record_events(events, ts, interval_seconds=1.0)
+        # App-level live rates sum both subprocesses.
+        live = db.query_live(self.conn, now=ts + 1, stale_after=3.0)
+        self.assertEqual(live["/usr/bin/git"]["rx_rate"], 3072.0)
+        # Per-subprocess live rows stay separate.
+        procs = db.query_live_processes(self.conn, "/usr/bin/git", now=ts + 1)
+        self.assertEqual(len(procs), 2)
+
+    def test_migration_adds_app_column_to_legacy_db(self):
+        # Simulate a database created before the app column existed.
+        tmp = tempfile.TemporaryDirectory()
+        legacy_path = os.path.join(tmp.name, "legacy.sqlite")
+        try:
+            legacy = sqlite3.connect(legacy_path)
+            legacy.executescript(
+                """
+                CREATE TABLE usage_daily (
+                    day TEXT NOT NULL,
+                    exe TEXT NOT NULL,
+                    comm TEXT NOT NULL DEFAULT '',
+                    uid INTEGER NOT NULL DEFAULT -1,
+                    rx_bytes INTEGER NOT NULL DEFAULT 0,
+                    tx_bytes INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (day, exe, comm, uid)
+                ) WITHOUT ROWID;
+                CREATE TABLE usage_live (
+                    exe TEXT NOT NULL,
+                    comm TEXT NOT NULL DEFAULT '',
+                    uid INTEGER NOT NULL DEFAULT -1,
+                    rx_rate REAL NOT NULL DEFAULT 0,
+                    tx_rate REAL NOT NULL DEFAULT 0,
+                    updated INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (exe, comm, uid)
+                ) WITHOUT ROWID;
+                INSERT INTO usage_daily VALUES ('2026-12-20', '/usr/bin/old', 'old', 1000, 100, 50);
+                """
+            )
+            legacy.commit()
+            legacy.close()
+
+            # Opening it for writing runs the migration.
+            conn = db.connect(legacy_path)
+            try:
+                columns = {
+                    row[1] for row in conn.execute("PRAGMA table_info(usage_daily)")
+                }
+                self.assertIn("app", columns)
+                # Legacy rows are treated as top-level (app == exe).
+                rows = db.query_range_by_app(conn, "2026-12-20", "2026-12-20")
+                self.assertEqual(rows[0]["exe"], "/usr/bin/old")
+                self.assertEqual(rows[0]["app"], "/usr/bin/old")
+                self.assertEqual(rows[0]["total_bytes"], 150)
+            finally:
+                conn.close()
+        finally:
+            tmp.cleanup()
 
 
 if __name__ == "__main__":

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Expandable per-subprocess usage tree.** The Consumo table is now a tree:
+  expand an application to see each of its subprocesses with its own
+  download/upload/total usage (live mode shows per-subprocess rates). The
+  collector stores per-process rows attributed to their owning application,
+  and the database gains an `app` column (with an automatic migration for
+  existing databases). Selecting a subprocess row acts on the owning
+  application; expanded rows stay expanded across refreshes.
 - **Dependency grouping via the process tree.** Helper subprocesses
   (`git-remote-http`, Chrome renderers, `npm` children, …) are now reported
   under the executable of the top-level application that owns them. The

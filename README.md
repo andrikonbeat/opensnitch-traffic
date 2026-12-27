@@ -191,6 +191,11 @@ chocar con un shell / init / padre no observable, de modo que las dependencias
 quedan **encapsuladas bajo su aplicación** en vez de aparecer como filas
 separadas. Desactívalo con `--no-app-grouping`.
 
+La tabla de Consumo es un **árbol expandible**: desplezá una aplicación para
+ver cada subproceso con su propio consumo (descarga/subida/total; en modo
+en vivo, su velocidad). Seleccionar un subproceso actúa sobre la aplicación
+dueña.
+
 ### Gestión de reglas
 
 Las acciones de bloquear/permitir crean reglas de OpenSnitch denominadas

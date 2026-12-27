@@ -287,19 +287,24 @@ class TrafficDialog(QtWidgets.QWidget):
         splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical, self)
         root.addWidget(splitter, 1)
 
-        self.table = QtWidgets.QTableWidget(self)
+        # Expandable tree: one top-level row per application; expanding it
+        # reveals its subprocesses with their own usage (consumption per
+        # subprocess).  Subprocess rows are informational: state/action only
+        # live on the application row.
+        self.table = QtWidgets.QTreeWidget(self)
         self.table.setColumnCount(len(HEADERS))
-        self.table.setHorizontalHeaderLabels(HEADERS)
-        self.table.verticalHeader().setVisible(False)
+        self.table.setHeaderLabels(HEADERS)
+        self.table.setRootIsDecorated(True)
+        self.table.setIndentation(18)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
         self.table.setAlternatingRowColors(True)
         self.table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._on_context_menu)
-        self.table.cellClicked.connect(self._on_cell_clicked)
+        self.table.clicked.connect(self._on_item_clicked)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
-        header = self.table.horizontalHeader()
+        header = self.table.header()
         # COL_APP stretches to fill leftover width; the remaining columns are
         # Interactive so the user can drag their borders to any width and they
         # will NOT auto-resize as real-time data changes (which caused the
@@ -317,9 +322,6 @@ class TrafficDialog(QtWidgets.QWidget):
             header.setSectionResizeMode(col, QtWidgets.QHeaderView.Interactive)
             self.table.setColumnWidth(col, initial_widths.get(col, 110))
         header.setStretchLastSection(False)
-        self.table.horizontalHeaderItem(COL_ACTION).setToolTip(
-            "Haz clic en la celda de acción para bloquear, permitir o desbloquear la aplicación"
-        )
         splitter.addWidget(self.table)
         splitter.setStretchFactor(0, 1)
 
@@ -404,6 +406,8 @@ class TrafficDialog(QtWidgets.QWidget):
         rows = []
         live = {}
         live_totals = {"rx_rate": 0.0, "tx_rate": 0.0, "total_rate": 0.0}
+        proc_rows = []
+        live_procs = []
         conn = None
         db_error = None
         try:
@@ -414,6 +418,10 @@ class TrafficDialog(QtWidgets.QWidget):
             live = traffic_db.query_live(conn)
             live_totals = traffic_db.query_live_totals(conn)
             range_rows = traffic_db.query_range_by_app(conn, start_day, end_day)
+            # Per-subprocess rows for the expandable tree (one query each).
+            proc_rows = traffic_db.query_all_app_processes(conn, start_day, end_day)
+            if mode == "live":
+                live_procs = traffic_db.query_all_live_processes(conn)
         except (sqlite3.Error, OSError) as exc:
             db_error = exc
             today_totals = {"rx_bytes": 0, "tx_bytes": 0, "total_bytes": 0}
@@ -425,7 +433,7 @@ class TrafficDialog(QtWidgets.QWidget):
             today_totals, month_totals, week_totals, live_totals,
         )
 
-        rows = self._build_rows(range_rows, live, mode)
+        rows = self._build_rows(range_rows, live, mode, proc_rows, live_procs)
         self._rows = rows
         self._rows_by_exe = {row["exe"]: row for row in rows}
         self._fill_table(rows, mode)
@@ -460,7 +468,15 @@ class TrafficDialog(QtWidgets.QWidget):
             traffic_db.format_rate(live_totals["total_rate"])
         )
 
-    def _build_rows(self, range_rows, live, mode):
+    def _build_rows(self, range_rows, live, mode, proc_rows=None, live_procs=None):
+        # Group per-subprocess rows under their owning application.
+        procs_by_app = {}
+        for proc in proc_rows or []:
+            procs_by_app.setdefault(proc["app"], []).append(proc)
+        live_procs_by_app = {}
+        for proc in live_procs or []:
+            live_procs_by_app.setdefault(proc["app"], []).append(proc)
+
         rows = []
         seen = set()
         for item in range_rows:
@@ -479,6 +495,8 @@ class TrafficDialog(QtWidgets.QWidget):
                 "tx_rate": tx_rate,
                 "rate": rx_rate + tx_rate,
                 "state": self._state_for(exe),
+                "procs": procs_by_app.get(exe, []),
+                "live_procs": live_procs_by_app.get(exe, []),
             })
         if mode == "live":
             for exe, rates in live.items():
@@ -496,6 +514,8 @@ class TrafficDialog(QtWidgets.QWidget):
                     "tx_rate": tx_rate,
                     "rate": rx_rate + tx_rate,
                     "state": self._state_for(exe),
+                    "procs": procs_by_app.get(exe, []),
+                    "live_procs": live_procs_by_app.get(exe, []),
                 })
             rows.sort(key=lambda row: (-row["rate"], -row["total_bytes"], row["exe"]))
         else:
@@ -503,61 +523,113 @@ class TrafficDialog(QtWidgets.QWidget):
         return rows
 
     def _fill_table(self, rows, mode):
+        # Remember which applications were expanded and keep them expanded
+        # across refreshes (the live timer rebuilds the tree constantly).
+        expanded = set()
+        for index in range(self.table.topLevelItemCount()):
+            item = self.table.topLevelItem(index)
+            if item is not None and item.isExpanded():
+                expanded.add(item.data(COL_APP, QtCore.Qt.UserRole))
         selected = self._selected_exe
         self.table.blockSignals(True)
         try:
-            self.table.clearContents()
-            self.table.setRowCount(len(rows))
+            self.table.clear()
             state_colors = {
                 rule_helpers.STATE_ALLOWED: QtGui.QColor("#1a7f37"),
                 rule_helpers.STATE_BLOCKED_UI: QtGui.QColor("#cf222e"),
                 rule_helpers.STATE_BLOCKED_PROFILE: QtGui.QColor("#9a6700"),
             }
-            for row_index, row in enumerate(rows):
-                state = row["state"]
-                app_item = QtWidgets.QTableWidgetItem(row["comm"])
-                app_item.setData(QtCore.Qt.UserRole, row["exe"])
-                app_item.setToolTip(row["exe"])
-                self.table.setItem(row_index, COL_APP, app_item)
-
-                self._set_numeric(row_index, COL_DOWN, traffic_db.format_bytes(row["rx_bytes"]))
-                self._set_numeric(row_index, COL_UP, traffic_db.format_bytes(row["tx_bytes"]))
-                self._set_numeric(row_index, COL_TOTAL, traffic_db.format_bytes(row["total_bytes"]))
-                if mode == "live":
-                    rate_text = "↓ {0}  ↑ {1}".format(
-                        traffic_db.format_rate(row["rx_rate"]),
-                        traffic_db.format_rate(row["tx_rate"]),
-                    )
-                else:
-                    rate_text = "—"
-                self._set_numeric(row_index, COL_RATE, rate_text)
-
-                state_item = QtWidgets.QTableWidgetItem(state.label)
-                state_item.setForeground(state_colors.get(state.state, QtGui.QColor("#57606a")))
-                state_item.setToolTip(self._state_tooltip(state))
-                self.table.setItem(row_index, COL_STATE, state_item)
-
-                action = state.primary_action
-                action_item = QtWidgets.QTableWidgetItem(rule_helpers.ACTION_LABELS[action])
-                action_item.setToolTip(
-                    "Haz clic para {0} esta aplicación (solo afecta conexiones nuevas)".format(
-                        rule_helpers.ACTION_LABELS[action].lower()
-                    )
-                )
-                self.table.setItem(row_index, COL_ACTION, action_item)
-
+            for row in rows:
+                item = self._make_app_item(row, mode, state_colors)
+                self.table.addTopLevelItem(item)
+                for proc in self._child_procs(row, mode):
+                    item.addChild(self._make_proc_item(proc, mode))
+                if row["exe"] in expanded and item.childCount() > 0:
+                    item.setExpanded(True)
             if selected and selected in self._rows_by_exe:
-                for row_index, row in enumerate(rows):
-                    if row["exe"] == selected:
-                        self.table.selectRow(row_index)
+                for index in range(self.table.topLevelItemCount()):
+                    item = self.table.topLevelItem(index)
+                    if item.data(COL_APP, QtCore.Qt.UserRole) == selected:
+                        item.setSelected(True)
+                        self.table.setCurrentItem(item)
                         break
         finally:
             self.table.blockSignals(False)
 
-    def _set_numeric(self, row_index, column, text):
-        item = QtWidgets.QTableWidgetItem(text)
-        item.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-        self.table.setItem(row_index, column, item)
+    def _child_procs(self, row, mode):
+        # Subprocess rows for the expanded tree.  A single-process application
+        # would only duplicate its parent row, so it gets no children.
+        procs = row.get("live_procs") if mode == "live" else row.get("procs")
+        if not procs:
+            return []
+        if len(procs) == 1 and procs[0].get("exe") == row["exe"]:
+            return []
+        return procs
+
+    def _make_app_item(self, row, mode, state_colors):
+        exe = row["exe"]
+        item = QtWidgets.QTreeWidgetItem()
+        item.setText(COL_APP, row["comm"])
+        item.setData(COL_APP, QtCore.Qt.UserRole, exe)
+        item.setToolTip(COL_APP, exe)
+        item.setText(COL_DOWN, traffic_db.format_bytes(row["rx_bytes"]))
+        item.setText(COL_UP, traffic_db.format_bytes(row["tx_bytes"]))
+        item.setText(COL_TOTAL, traffic_db.format_bytes(row["total_bytes"]))
+        if mode == "live":
+            rate_text = "↓ {0}  ↑ {1}".format(
+                traffic_db.format_rate(row["rx_rate"]),
+                traffic_db.format_rate(row["tx_rate"]),
+            )
+        else:
+            rate_text = "—"
+        item.setText(COL_RATE, rate_text)
+        for column in (COL_DOWN, COL_UP, COL_TOTAL, COL_RATE):
+            item.setTextAlignment(
+                column, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter
+            )
+        state = row["state"]
+        item.setText(COL_STATE, state.label)
+        item.setForeground(
+            COL_STATE, state_colors.get(state.state, QtGui.QColor("#57606a"))
+        )
+        item.setToolTip(COL_STATE, self._state_tooltip(state))
+        action = state.primary_action
+        item.setText(COL_ACTION, rule_helpers.ACTION_LABELS[action])
+        item.setToolTip(
+            COL_ACTION,
+            "Haz clic para {0} esta aplicación (solo afecta conexiones nuevas)".format(
+                rule_helpers.ACTION_LABELS[action].lower()
+            ),
+        )
+        return item
+
+    def _make_proc_item(self, proc, mode):
+        # Subprocess row: usage only, no state/action (those belong to the
+        # owning application).  Rendered muted so the tree reads clearly.
+        muted = QtGui.QColor("#57606a")
+        item = QtWidgets.QTreeWidgetItem()
+        item.setText(COL_APP, proc.get("comm") or "")
+        item.setToolTip(COL_APP, proc.get("exe", ""))
+        item.setData(COL_APP, QtCore.Qt.UserRole, proc.get("app", ""))
+        item.setForeground(COL_APP, muted)
+        if mode == "live":
+            item.setText(
+                COL_RATE,
+                "↓ {0}  ↑ {1}".format(
+                    traffic_db.format_rate(proc.get("rx_rate", 0.0)),
+                    traffic_db.format_rate(proc.get("tx_rate", 0.0)),
+                ),
+            )
+        else:
+            item.setText(COL_DOWN, traffic_db.format_bytes(proc.get("rx_bytes", 0)))
+            item.setText(COL_UP, traffic_db.format_bytes(proc.get("tx_bytes", 0)))
+            item.setText(COL_TOTAL, traffic_db.format_bytes(proc.get("total_bytes", 0)))
+        for column in (COL_DOWN, COL_UP, COL_TOTAL, COL_RATE):
+            item.setTextAlignment(
+                column, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter
+            )
+            item.setForeground(column, muted)
+        return item
 
     def _state_tooltip(self, state):
         if state.state == rule_helpers.STATE_ALLOWED:
@@ -573,11 +645,11 @@ class TrafficDialog(QtWidgets.QWidget):
         items = self.table.selectedItems()
         if not items:
             return None
-        row = items[0].row()
-        app_item = self.table.item(row, COL_APP)
-        if app_item is not None:
-            return app_item.data(QtCore.Qt.UserRole)
-        return None
+        # A selected subprocess row belongs to its owning application.
+        item = items[0]
+        while item.parent() is not None:
+            item = item.parent()
+        return item.data(COL_APP, QtCore.Qt.UserRole)
 
     def _refresh_detail(self, conn=None, rescan_pids=False, start_day=None, end_day=None):
         """Enable/configure the action buttons for the selected application.
@@ -693,13 +765,16 @@ class TrafficDialog(QtWidgets.QWidget):
         if exe:
             self.request_action(exe)
 
-    def _on_cell_clicked(self, row, column):
-        if column != COL_ACTION:
+    def _on_item_clicked(self, index):
+        if not index.isValid() or index.column() != COL_ACTION:
             return
-        app_item = self.table.item(row, COL_APP)
-        if app_item is None:
+        if index.parent().isValid():
+            # Subprocess rows carry no action; only application rows do.
             return
-        exe = app_item.data(QtCore.Qt.UserRole)
+        item = self.table.topLevelItem(index.row())
+        if item is None:
+            return
+        exe = item.data(COL_APP, QtCore.Qt.UserRole)
         row_data = self._rows_by_exe.get(exe)
         if row_data is not None:
             self.request_action(exe, row_data["state"].primary_action)
@@ -714,11 +789,10 @@ class TrafficDialog(QtWidgets.QWidget):
         item = self.table.itemAt(position)
         if item is None:
             return
-        row = item.row()
-        app_item = self.table.item(row, COL_APP)
-        if app_item is None:
-            return
-        exe = app_item.data(QtCore.Qt.UserRole)
+        # Right-clicking a subprocess row acts on its owning application.
+        while item.parent() is not None:
+            item = item.parent()
+        exe = item.data(COL_APP, QtCore.Qt.UserRole)
         row_data = self._rows_by_exe.get(exe)
         if row_data is None:
             return
