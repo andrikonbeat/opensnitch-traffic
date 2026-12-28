@@ -246,6 +246,9 @@ class TrafficDialog(QtWidgets.QWidget):
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         controls.addWidget(self.mode_combo)
 
+        # Date range is only meaningful in "Personalizado" mode; it is hidden
+        # in the other modes (see _apply_mode_widgets) to keep this single
+        # control row compact.
         self.from_label = QtWidgets.QLabel("Desde:", self)
         self.date_from = QtWidgets.QDateEdit(self)
         self.date_from.setCalendarPopup(True)
@@ -268,46 +271,53 @@ class TrafficDialog(QtWidgets.QWidget):
         self.refresh_button.clicked.connect(lambda: self.refresh(rescan_pids=True))
         controls.addWidget(self.refresh_button)
 
-        # Action buttons for the selected application live next to "Actualizar"
-        # so there is no separate button row below the table.
+        # Action buttons for the selected application.
         self.primary_button = QtWidgets.QPushButton("Acción", self)
         self.primary_button.setEnabled(False)
         self.primary_button.clicked.connect(self._on_primary_clicked)
         controls.addWidget(self.primary_button)
-        self.rules_button = QtWidgets.QPushButton("Ver reglas", self)
+        self.rules_button = QtWidgets.QPushButton("Reglas", self)
         self.rules_button.setEnabled(False)
+        self.rules_button.setToolTip(
+            "Ver las reglas de OpenSnitch que coinciden con la aplicación "
+            "seleccionada"
+        )
         self.rules_button.clicked.connect(self._on_view_rules_clicked)
         controls.addWidget(self.rules_button)
 
+        # Tool buttons use short labels so the whole row of controls fits on a
+        # single line; each keeps a full tooltip explaining what it opens.
         # Dependency map: live process tree (apps and the services they use).
         # Works without the opensnitchd daemon (reads /proc from the UI).
-        self.deps_button = QtWidgets.QPushButton("Dependencias", self)
+        self.deps_button = QtWidgets.QPushButton("Depend.", self)
         self.deps_button.setToolTip(
-            "Ver qué aplicaciones y servicios están en ejecución y cómo están "
-            "vinculados (mapa de dependencias)"
+            "Mapa de dependencias: qué aplicaciones y servicios están en "
+            "ejecución y cómo están vinculados"
         )
         self.deps_button.clicked.connect(self._on_show_dependencies)
         controls.addWidget(self.deps_button)
 
         # Connection monitor: which apps are trying to connect (needs the
         # opensnitchd daemon to be reporting connections).
-        self.conns_button = QtWidgets.QPushButton("Conexiones", self)
+        self.conns_button = QtWidgets.QPushButton("Conex.", self)
         self.conns_button.setToolTip(
-            "Ver qué aplicaciones intentan conectarse y permitir/bloquear cada "
-            "una sin usar las reglas crudas de OpenSnitch"
+            "Monitor de conexiones: qué aplicaciones intentan conectarse y "
+            "permitir/bloquear cada una sin usar las reglas crudas de OpenSnitch"
         )
         self.conns_button.clicked.connect(self._on_show_connections)
         controls.addWidget(self.conns_button)
 
         # Profiles: switch between named allowlists (safe: deny-by-default stays).
-        self.profiles_button = QtWidgets.QPushButton("Perfiles", self)
+        self.profiles_button = QtWidgets.QPushButton("Perf.", self)
         self.profiles_button.setToolTip(
-            "Guardar y cambiar entre listas de aplicaciones permitidas "
-            "(perfiles). No altera el deny-by-default ni las apps críticas."
+            "Perfiles: guardar y cambiar entre listas de aplicaciones "
+            "permitidas. No altera el deny-by-default ni las apps críticas."
         )
         self.profiles_button.clicked.connect(self._on_show_profiles)
         controls.addWidget(self.profiles_button)
 
+        # The status label stretches, so when space is tight it shrinks first
+        # and the buttons keep their full text.
         self.status_label = QtWidgets.QLabel("", self)
         self.status_label.setStyleSheet("color: palette(mid);")
         controls.addWidget(self.status_label, 1)
@@ -371,10 +381,12 @@ class TrafficDialog(QtWidgets.QWidget):
     def _apply_mode_widgets(self):
         mode = self._mode()
         is_custom = mode == "custom"
-        self.date_from.setEnabled(is_custom)
-        self.date_to.setEnabled(is_custom)
-        self.from_label.setEnabled(is_custom)
-        self.to_label.setEnabled(is_custom)
+        # Hide (not merely disable) the date pickers outside "Personalizado"
+        # mode: they free ~300px so the whole control row fits on one line.
+        self.date_from.setVisible(is_custom)
+        self.date_to.setVisible(is_custom)
+        self.from_label.setVisible(is_custom)
+        self.to_label.setVisible(is_custom)
         if not is_custom:
             start, end = filters.resolve_range(mode)
             self.date_from.blockSignals(True)

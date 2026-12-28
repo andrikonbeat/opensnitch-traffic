@@ -394,6 +394,42 @@ class TrafficDialogSmokeTest(unittest.TestCase):
         self.dialog._on_show_connections()
         self.assertIs(self.dialog._conns_dialog, dialog)
 
+    def test_tool_buttons_not_squeezed_in_narrow_tab(self):
+        # Regression: every control lives on a single row with short labels, so
+        # at a narrow tab width none of the buttons may be squeezed below its
+        # ideal size (which would clip its text).
+        self.dialog.resize(700, 500)
+        self.dialog.show()
+        self.app.processEvents()
+        try:
+            for name in ("refresh_button", "primary_button", "rules_button",
+                         "deps_button", "conns_button", "profiles_button"):
+                button = getattr(self.dialog, name)
+                self.assertGreaterEqual(
+                    button.width(), button.sizeHint().width() - 2,
+                    "{0} was squeezed; its text may be clipped".format(name),
+                )
+        finally:
+            self.dialog.hide()
+
+    def test_date_range_hidden_outside_custom_mode(self):
+        # The date pickers are hidden in normal modes (to keep the single
+        # control row compact) and shown only in "Personalizado".
+        self.dialog.show()
+        self.app.processEvents()
+        try:
+            self.assertEqual(self.dialog._mode(), "live")
+            self.assertFalse(self.dialog.date_from.isVisible())
+            self.assertFalse(self.dialog.from_label.isVisible())
+            self.dialog.mode_combo.setCurrentIndex(
+                self.dialog.mode_combo.findData("custom")
+            )
+            self.app.processEvents()
+            self.assertTrue(self.dialog.date_from.isVisible())
+            self.assertTrue(self.dialog.to_label.isVisible())
+        finally:
+            self.dialog.hide()
+
     def test_profiles_button_opens_dialog(self):
         old = os.environ.get("OPENSNITCH_TRAFFIC_PROFILES")
         os.environ["OPENSNITCH_TRAFFIC_PROFILES"] = os.path.join(
