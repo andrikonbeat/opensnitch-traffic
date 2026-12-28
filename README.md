@@ -61,16 +61,16 @@ completa del sistema), y nunca modifica las reglas de tu perfil.
 
 ## Funcionalidades
 
-| Funcionalidad | Detalles |
-|---|---|
-| <img src="docs/icons/activity.svg" width="18" height="18" alt="Monitor"> **Monitor en tiempo real** | Tasas RX/TX por aplicación en vivo: el colector muestrea cada segundo y la pestaña se refresca cada 2 segundos. |
-| <img src="docs/icons/bar-chart.svg" width="18" height="18" alt="Resúmenes"> **Resúmenes de consumo** | Tarjetas fijas: *Hoy*, *Este mes*, *Últimos 7 días*, *Velocidad actual*. |
-| <img src="docs/icons/calendar.svg" width="18" height="18" alt="Rangos"> **Rangos flexibles** | Filtra la tabla por *Tiempo real*, *Hoy*, *Ayer*, *Mes* o un rango *Personalizado* de fechas. |
-| <img src="docs/icons/shield.svg" width="18" height="18" alt="Bloquear"> **Bloquear / Permitir desde la UI** | Crea reglas gestionadas `050-ui-deny-*` / `060-ui-allow-*`; diálogo de confirmación + aviso de proceso crítico. |
-| <img src="docs/icons/calculator.svg" width="18" height="18" alt="Contabilidad"> **Contabilidad precisa** | Resta el payload del túnel VPN para que el proceso VPN muestre solo su propio overhead (sin doble conteo). |
-| <img src="docs/icons/plug.svg" width="18" height="18" alt="Integración"> **Integración profunda con OpenSnitch** | Se ejecuta como una pestaña nativa dentro de la ventana de OpenSnitch — sin ventana flotante separada. |
-| <img src="docs/icons/refresh-cw.svg" width="18" height="18" alt="Idempotente"> **Instalación / desinstalación idempotente** | `install.sh` / `uninstall.sh` repetibles con limpieza de reglas + datos. |
-| <img src="docs/icons/shield-check.svg" width="18" height="18" alt="Seguro"> **Seguro para el perfil** | Solo añade sus propias reglas; nunca toca tu perfil deny-by-default. |
+| | Funcionalidad | Detalles |
+|---|---|---|
+| <img src="docs/icons/activity.svg" width="18" height="18" alt="Monitor"> | **Monitor en tiempo real** | Tasas RX/TX por aplicación en vivo: el colector muestrea cada segundo y la pestaña se refresca cada 2 segundos. |
+| <img src="docs/icons/bar-chart.svg" width="18" height="18" alt="Resúmenes"> | **Resúmenes de consumo** | Tarjetas fijas: *Hoy*, *Este mes*, *Últimos 7 días*, *Velocidad actual*. |
+| <img src="docs/icons/calendar.svg" width="18" height="18" alt="Rangos"> | **Rangos flexibles** | Filtra la tabla por *Tiempo real*, *Hoy*, *Ayer*, *Mes* o un rango *Personalizado* de fechas. |
+| <img src="docs/icons/shield.svg" width="18" height="18" alt="Bloquear"> | **Bloquear / Permitir desde la UI** | Crea reglas gestionadas `050-ui-deny-*` / `060-ui-allow-*`; diálogo de confirmación + aviso de proceso crítico. |
+| <img src="docs/icons/calculator.svg" width="18" height="18" alt="Contabilidad"> | **Contabilidad precisa** | Resta el payload del túnel VPN para que el proceso VPN muestre solo su propio overhead (sin doble conteo). |
+| <img src="docs/icons/plug.svg" width="18" height="18" alt="Integración"> | **Integración profunda con OpenSnitch** | Se ejecuta como una pestaña nativa dentro de la ventana de OpenSnitch — sin ventana flotante separada. |
+| <img src="docs/icons/refresh-cw.svg" width="18" height="18" alt="Idempotente"> | **Instalación / desinstalación idempotente** | `install.sh` / `uninstall.sh` repetibles con limpieza de reglas + datos. |
+| <img src="docs/icons/shield-check.svg" width="18" height="18" alt="Seguro"> | **Seguro para el perfil** | Solo añade sus propias reglas; nunca toca tu perfil deny-by-default. |
 
 ## ¿Cómo se ve?
 
@@ -95,21 +95,26 @@ La pestaña **Consumo** aparece junto a *Events*, *Nodes*, *Rules*, *Hosts*, etc
 
 ```mermaid
 flowchart LR
-    subgraph root["Root (systemd)"]
-        C[opensnitch-trafficd collector]
-        N[nethogs / eBPF backend]
+    subgraph collector["Colector (root, systemd)"]
+        C["opensnitch-trafficd"]
+        N["nethogs / eBPF backend"]
         C --- N
     end
-    subgraph store["Shared state"]
-        DB[(SQLite\n/var/lib/opensnitch-traffic/usage.sqlite)]
+    subgraph store["Estado compartido"]
+        DB[("SQLite<br/>/var/lib/opensnitch-traffic/usage.sqlite")]
     end
-    subgraph ui["OpenSnitch UI (your user)"]
-        P[traffic plugin\n'Consumo' tab]
+    subgraph ui["OpenSnitch UI (tu usuario)"]
+        P["plugin traffic<br/>pestaña 'Consumo'"]
     end
-    C -- writes usage --> DB
-    P -- reads usage (ro) --> DB
-    P -- CHANGE_RULE / DELETE_RULE --> D[opensnitchd daemon]
-    D -- persists --> R[/etc/opensnitchd/rules/]
+    subgraph daemon["OpenSnitch daemon (root)"]
+        D["opensnitchd"]
+        R["/etc/opensnitchd/rules/"]
+    end
+    C -- escribe uso --> DB
+    P -- lee uso (solo lectura) --> DB
+    P -- CHANGE_RULE / DELETE_RULE --> D
+    P -- lee reglas --> R
+    D -- persiste reglas --> R
 ```
 
 - **Colector** (`collector/opensnitch_trafficd.py`): un servicio systemd de root

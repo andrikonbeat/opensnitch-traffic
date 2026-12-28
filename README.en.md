@@ -58,16 +58,16 @@ and never modifies your profile rules.
 
 ## Features
 
-| Feature | Details |
-|---|---|
-| <img src="docs/icons/activity.svg" width="18" height="18" alt="Monitor"> **Real-time monitor** | Live per-app RX/TX rates: the collector samples every second and the tab refreshes every 2 seconds. |
-| <img src="docs/icons/bar-chart.svg" width="18" height="18" alt="Summaries"> **Usage summaries** | Fixed cards: *Today*, *This month*, *Last 7 days*, *Current speed*. |
-| <img src="docs/icons/calendar.svg" width="18" height="18" alt="Ranges"> **Flexible ranges** | Filter the table by *Real-time*, *Today*, *Yesterday*, *Month* or a *Custom* date range. |
-| <img src="docs/icons/shield.svg" width="18" height="18" alt="Block"> **Block / Allow from the UI** | Creates managed rules `050-ui-deny-*` / `060-ui-allow-*`; confirmation dialog + critical-process warning. |
-| <img src="docs/icons/calculator.svg" width="18" height="18" alt="Accounting"> **Accurate accounting** | Subtract VPN tunnel payload so the VPN process shows only its own overhead (no double counting). |
-| <img src="docs/icons/plug.svg" width="18" height="18" alt="Integration"> **Deep OpenSnitch integration** | Runs as a native tab inside the OpenSnitch window — no separate floating window. |
-| <img src="docs/icons/refresh-cw.svg" width="18" height="18" alt="Idempotent"> **Idempotent install / uninstall** | Repeatable `install.sh` / `uninstall.sh` with clean rule + data cleanup. |
-| <img src="docs/icons/shield-check.svg" width="18" height="18" alt="Profile-safe"> **Profile-safe** | Only adds its own rules; never touches your deny-by-default profile. |
+| | Feature | Details |
+|---|---|---|
+| <img src="docs/icons/activity.svg" width="18" height="18" alt="Monitor"> | **Real-time monitor** | Live per-app RX/TX rates: the collector samples every second and the tab refreshes every 2 seconds. |
+| <img src="docs/icons/bar-chart.svg" width="18" height="18" alt="Summaries"> | **Usage summaries** | Fixed cards: *Today*, *This month*, *Last 7 days*, *Current speed*. |
+| <img src="docs/icons/calendar.svg" width="18" height="18" alt="Ranges"> | **Flexible ranges** | Filter the table by *Real-time*, *Today*, *Yesterday*, *Month* or a *Custom* date range. |
+| <img src="docs/icons/shield.svg" width="18" height="18" alt="Block"> | **Block / Allow from the UI** | Creates managed rules `050-ui-deny-*` / `060-ui-allow-*`; confirmation dialog + critical-process warning. |
+| <img src="docs/icons/calculator.svg" width="18" height="18" alt="Accounting"> | **Accurate accounting** | Subtract VPN tunnel payload so the VPN process shows only its own overhead (no double counting). |
+| <img src="docs/icons/plug.svg" width="18" height="18" alt="Integration"> | **Deep OpenSnitch integration** | Runs as a native tab inside the OpenSnitch window — no separate floating window. |
+| <img src="docs/icons/refresh-cw.svg" width="18" height="18" alt="Idempotent"> | **Idempotent install / uninstall** | Repeatable `install.sh` / `uninstall.sh` with clean rule + data cleanup. |
+| <img src="docs/icons/shield-check.svg" width="18" height="18" alt="Profile-safe"> | **Profile-safe** | Only adds its own rules; never touches your deny-by-default profile. |
 
 ## How it looks
 
@@ -90,21 +90,26 @@ The **Consumo** tab appears next to *Events*, *Nodes*, *Rules*, *Hosts*, etc.:
 
 ```mermaid
 flowchart LR
-    subgraph root["Root (systemd)"]
-        C[opensnitch-trafficd collector]
-        N[nethogs / eBPF backend]
+    subgraph collector["Collector (root, systemd)"]
+        C["opensnitch-trafficd"]
+        N["nethogs / eBPF backend"]
         C --- N
     end
     subgraph store["Shared state"]
-        DB[(SQLite\n/var/lib/opensnitch-traffic/usage.sqlite)]
+        DB[("SQLite<br/>/var/lib/opensnitch-traffic/usage.sqlite")]
     end
     subgraph ui["OpenSnitch UI (your user)"]
-        P[traffic plugin\n'Consumo' tab]
+        P["traffic plugin<br/>'Consumo' tab"]
+    end
+    subgraph daemon["OpenSnitch daemon (root)"]
+        D["opensnitchd"]
+        R["/etc/opensnitchd/rules/"]
     end
     C -- writes usage --> DB
-    P -- reads usage (ro) --> DB
-    P -- CHANGE_RULE / DELETE_RULE --> D[opensnitchd daemon]
-    D -- persists --> R[/etc/opensnitchd/rules/]
+    P -- reads usage (read-only) --> DB
+    P -- CHANGE_RULE / DELETE_RULE --> D
+    P -- reads rules --> R
+    D -- persists rules --> R
 ```
 
 - **Collector** (`collector/opensnitch_trafficd.py`): a root systemd service that

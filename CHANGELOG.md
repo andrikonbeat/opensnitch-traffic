@@ -48,7 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **README presentation.** Custom SVG icons replace emojis in the feature table
   and the warning dialog; the header now has a project logo, a collapsible table
-  of contents and a real screenshot of the **Consumo** tab (`docs/consumo.png`).
+  of contents and a real dark-mode screenshot of the **Consumo** tab
+  (`docs/consumo.png`). Feature icons live in their own table column so wrapped
+text stays aligned with the feature title, and the architecture diagram now
+renders correct labels and paths.
 - **Application row labels.** Application rows are named after the owning
   application executable, not whichever subprocess `comm` sorts last in the
   group (e.g. `git` no longer appears as `git-remote-https`).
