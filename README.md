@@ -42,7 +42,7 @@ completa del sistema), y nunca modifica las reglas de tu perfil.
 
 | Funcionalidad | Detalles |
 |---|---|
-| 🔴 **Monitor en tiempo real** | Tasas RX/TX por aplicación en vivo, actualizadas cada segundo. |
+| 🔴 **Monitor en tiempo real** | Tasas RX/TX por aplicación en vivo: el colector muestrea cada segundo y la pestaña se refresca cada 2 segundos. |
 | 📊 **Resúmenes de consumo** | Tarjetas fijas: *Hoy*, *Este mes*, *Últimos 7 días*, *Velocidad actual*. |
 | 🗓️ **Rangos flexibles** | Filtra la tabla por *Tiempo real*, *Hoy*, *Ayer*, *Mes* o un rango *Personalizado* de fechas. |
 | 🚫 **Bloquear / Permitir desde la UI** | Crea reglas gestionadas `050-ui-deny-*` / `060-ui-allow-*`; diálogo de confirmación + aviso de proceso crítico. |
@@ -135,6 +135,73 @@ Luego **reinicia `opensnitch-ui`** (ciérralo y ábrelo de nuevo) y la pestaña
 | `--no-systemd` | Omite instalar/arrancar el servicio systemd. |
 | `--skip-deps` | No intenta instalar `nethogs`. |
 
+### Equipo nuevo o después de formatear
+
+Para dejar el complemento funcionando en una máquina limpia:
+
+1. Instalá primero [OpenSnitch](https://github.com/evilsocket/opensnitch) (el
+   firewall) y comprobá que su interfaz abre y funciona. Este proyecto es un
+   complemento: no reemplaza a OpenSnitch.
+2. Asegurate de tener `git` y `python3` instalados (OpenSnitch ya usa Python 3
+   y PyQt5).
+3. Cloná e instalá:
+
+   ```bash
+   git clone https://github.com/andrikonbeat/opensnitch-traffic.git
+   cd opensnitch-traffic
+   sudo ./install.sh
+   ```
+
+4. Comprobá que el colector está activo:
+
+   ```bash
+   systemctl status opensnitch-trafficd
+   journalctl -u opensnitch-trafficd -n 20
+   ```
+
+5. Cerrá y volvé a abrir `opensnitch-ui`: la pestaña **Consumo** aparece en la
+   ventana principal.
+
+`install.sh` intenta instalar `nethogs` automáticamente con `pacman`, `apt-get`,
+`dnf` o `zypper`. Si tu distribución no usa systemd, agregá `--no-systemd`.
+
+### Actualizar y reinstalar
+
+```bash
+cd opensnitch-traffic
+git pull
+sudo ./install.sh
+```
+
+Reinstalar es seguro e idempotente: no toca tus reglas de perfil ni las reglas
+gestionadas `050-ui-deny-*` / `060-ui-allow-*`. Volvé a ejecutarlo también si una
+actualización de OpenSnitch hace desaparecer la pestaña **Consumo** (el paquete
+de OpenSnitch puede reemplazar su directorio de plugins).
+
+### Copia de seguridad y restauración
+
+| Qué | Dónde |
+|---|---|
+| Historial de consumo | `/var/lib/opensnitch-traffic/usage.sqlite` |
+| Perfiles guardados | `~/.config/opensnitch-traffic/profiles.json` |
+| Reglas de la interfaz | `/etc/opensnitchd/rules/050-ui-deny-*.json` y `060-ui-allow-*.json` |
+
+Para conservar tu historial antes de formatear:
+
+```bash
+sudo systemctl stop opensnitch-trafficd
+cp /var/lib/opensnitch-traffic/usage.sqlite ~/respaldo-usage.sqlite
+sudo systemctl start opensnitch-trafficd
+```
+
+Para restaurarlo después de reinstalar:
+
+```bash
+sudo systemctl stop opensnitch-trafficd
+sudo cp ~/respaldo-usage.sqlite /var/lib/opensnitch-traffic/usage.sqlite
+sudo systemctl start opensnitch-trafficd
+```
+
 ## Uso
 
 1. Abre OpenSnitch y ve a la pestaña **Consumo**.
@@ -225,8 +292,10 @@ detectar de un vistazo qué app se sirve de qué subproceso/servicio. Lee
 
 Las acciones de bloquear/permitir crean reglas de OpenSnitch denominadas
 `050-ui-deny-<slug>` y `060-ui-allow-<slug>`, descritas como *"Managed by traffic
-UI"*. Se ordenan antes que las reglas de tu perfil y antes de `900-deny-all`, y
-el desinstalador elimina solo estas reglas gestionadas — nunca tu perfil.
+UI"*. Se ordenan antes que las reglas de perfil con prefijos `100` o mayores y
+antes de `900-deny-all` (las reglas críticas del sistema con prefijos `000`-`013`,
+como localhost o DNS, pueden ir antes), y el desinstalador elimina solo estas
+reglas gestionadas — nunca tu perfil.
 
 ### Retención de datos
 

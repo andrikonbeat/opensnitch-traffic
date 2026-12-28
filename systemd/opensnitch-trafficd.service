@@ -1,6 +1,6 @@
 [Unit]
 Description=OpenSnitch traffic accounting collector
-Documentation=https://github.com/ (local repository: opensnitch-traffic)
+Documentation=https://github.com/andrikonbeat/opensnitch-traffic
 After=network-online.target
 Wants=network-online.target
 

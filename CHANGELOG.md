@@ -46,6 +46,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Dependency map no longer duplicates processes.** Each process is shown
+  exactly once: apps launched from a shell or services started by init are no
+  longer both nested under their technical parent and repeated as their own
+  root.
+- **Short-lived processes keep their own name.** When a process disappears
+  before `/proc` can be read, the collector falls back to the executable name
+  reported by nethogs instead of lumping unrelated apps under `unknown`.
+- **VPN tunnel payload is subtracted once in total.** With several VPN
+  processes active at the same time, the tun/tap payload is split
+  proportionally across them instead of being subtracted from each one.
+- **Byte formatting at unit boundaries.** Values that rounded up to
+  `1024.00 KiB` now render as `1.00 MiB` (and the equivalent GiB/TiB
+  boundaries).
+- **Fresh-install preparation.** The systemd unit installed by `install.sh`
+  now uses the effective install/data directories (also when overridden with
+  `TRAFFIC_LIB_DIR` / `TRAFFIC_DATA_DIR`), and `--skip-deps` warns when
+  `nethogs` is missing. The README now covers fresh-machine installation,
+  update/reinstall and backup/restore of the usage history.
 - **Correct application names.** nethogs sometimes reports the *full command
   line* instead of the executable for some processes (Chrome renderers,
   `npm ...`, helpers). Those entries used to be stored verbatim, producing one

@@ -39,7 +39,7 @@ and never modifies your profile rules.
 
 | Feature | Details |
 |---|---|
-| 🔴 **Real-time monitor** | Live per-app RX/TX rates refreshed every second. |
+| 🔴 **Real-time monitor** | Live per-app RX/TX rates: the collector samples every second and the tab refreshes every 2 seconds. |
 | 📊 **Usage summaries** | Fixed cards: *Today*, *This month*, *Last 7 days*, *Current speed*. |
 | 🗓️ **Flexible ranges** | Filter the table by *Real-time*, *Today*, *Yesterday*, *Month* or a *Custom* date range. |
 | 🚫 **Block / Allow from the UI** | Creates managed rules `050-ui-deny-*` / `060-ui-allow-*`; confirmation dialog + critical-process warning. |
@@ -127,6 +127,73 @@ will appear in the main window.
 | `--no-systemd` | Skip installing/starting the systemd service. |
 | `--skip-deps` | Do not try to install `nethogs`. |
 
+### Fresh machine or after reinstalling your OS
+
+To get the add-on working on a clean machine:
+
+1. Install [OpenSnitch](https://github.com/evilsocket/opensnitch) (the firewall)
+   first and check that its interface opens and works. This project is an
+   add-on: it does not replace OpenSnitch.
+2. Make sure `git` and `python3` are installed (OpenSnitch already uses Python 3
+   and PyQt5).
+3. Clone and install:
+
+   ```bash
+   git clone https://github.com/andrikonbeat/opensnitch-traffic.git
+   cd opensnitch-traffic
+   sudo ./install.sh
+   ```
+
+4. Check that the collector is running:
+
+   ```bash
+   systemctl status opensnitch-trafficd
+   journalctl -u opensnitch-trafficd -n 20
+   ```
+
+5. Close and reopen `opensnitch-ui`: the **Consumo** tab appears in the main
+   window.
+
+`install.sh` tries to install `nethogs` automatically with `pacman`, `apt-get`,
+`dnf` or `zypper`. If your distribution does not use systemd, add `--no-systemd`.
+
+### Update and reinstall
+
+```bash
+cd opensnitch-traffic
+git pull
+sudo ./install.sh
+```
+
+Reinstalling is safe and idempotent: it never touches your profile rules or the
+managed `050-ui-deny-*` / `060-ui-allow-*` rules. Run it again as well if an
+OpenSnitch update makes the **Consumo** tab disappear (the OpenSnitch package
+may replace its plugins directory).
+
+### Backup and restore
+
+| What | Where |
+|---|---|
+| Usage history | `/var/lib/opensnitch-traffic/usage.sqlite` |
+| Saved profiles | `~/.config/opensnitch-traffic/profiles.json` |
+| UI rules | `/etc/opensnitchd/rules/050-ui-deny-*.json` and `060-ui-allow-*.json` |
+
+To keep your history before formatting:
+
+```bash
+sudo systemctl stop opensnitch-trafficd
+cp /var/lib/opensnitch-traffic/usage.sqlite ~/usage-backup.sqlite
+sudo systemctl start opensnitch-trafficd
+```
+
+To restore it after reinstalling:
+
+```bash
+sudo systemctl stop opensnitch-trafficd
+sudo cp ~/usage-backup.sqlite /var/lib/opensnitch-traffic/usage.sqlite
+sudo systemctl start opensnitch-trafficd
+```
+
 ## Usage
 
 1. Open OpenSnitch and go to the **Consumo** tab.
@@ -213,9 +280,11 @@ so it works **without** the OpenSnitch daemon.
 ### Rule management
 
 Block/allow actions create OpenSnitch rules named `050-ui-deny-<slug>` and
-`060-ui-allow-<slug>`, described as *"Managed by traffic UI"*. They are ordered
-before your profile rules and before `900-deny-all`, and the uninstaller removes
-only these managed rules — never your profile.
+`060-ui-allow-<slug>`, described as *"Managed by traffic UI"*. They are prefixed
+`050`/`060`, so they are ordered before profile rules with prefixes `100` or
+higher and before `900-deny-all` (critical system rules with prefixes `000`-`013`,
+such as localhost or DNS, may come first), and the uninstaller removes only
+these managed rules — never your profile.
 
 ### Data retention
 

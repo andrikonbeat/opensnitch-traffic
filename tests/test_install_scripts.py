@@ -5,6 +5,7 @@ root privileges, systemd changes or real system directories are touched.
 """
 
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -104,6 +105,35 @@ class InstallUninstallScriptTest(unittest.TestCase):
         self.assertNotIn("traffic", settings_text)
         self.assertNotIn("[plugins]", settings_text)
         self.assertIn("last_tab=0", settings_text)
+
+    def test_unit_file_uses_effective_install_paths(self):
+        result = self._run(INSTALL, "--skip-deps")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        with open(self.unit_path, "r", encoding="utf-8") as handle:
+            unit_text = handle.read()
+        self.assertIn(self.lib_dir, unit_text)
+        self.assertIn(self.data_dir, unit_text)
+        self.assertNotIn("/usr/local/lib/opensnitch-traffic", unit_text)
+        self.assertNotIn("/var/lib/opensnitch-traffic", unit_text)
+
+    def test_install_skip_deps_warns_when_nethogs_is_missing(self):
+        bindir = os.path.join(self.tmpdir.name, "bin")
+        os.makedirs(bindir)
+        # Minimal PATH: every external command install.sh needs except nethogs.
+        for name in ("dirname", "id", "getent", "python3", "install", "rm", "sed", "mktemp"):
+            target = shutil.which(name)
+            self.assertIsNotNone(target, name)
+            os.symlink(target, os.path.join(bindir, name))
+        env = dict(self.env)
+        env["PATH"] = bindir
+        bash_bin = shutil.which("bash")
+        self.assertIsNotNone(bash_bin, "bash")
+        result = subprocess.run(
+            [bash_bin, INSTALL, "--no-systemd", "--skip-deps"],
+            capture_output=True, text=True, env=env, cwd=ROOT,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("nethogs no está instalado", result.stderr)
 
     def test_install_is_idempotent(self):
         for _ in range(2):

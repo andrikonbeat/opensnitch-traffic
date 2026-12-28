@@ -122,6 +122,8 @@ install_nethogs_if_needed() {
 
 if [[ "$SKIP_DEPS" != "1" ]]; then
     install_nethogs_if_needed
+elif ! command -v nethogs >/dev/null 2>&1; then
+    warn "nethogs no está instalado (--skip-deps): el colector no arrancará hasta que lo instales."
 fi
 
 log "instalando colector y librería compartida en $LIB_DIR"
@@ -139,7 +141,17 @@ rm -rf "$PLUGIN_DIR/__pycache__"
 install -m 0644 "$REPO_DIR"/plugin/traffic/*.py "$PLUGIN_DIR/"
 
 log "instalando unidad systemd en $UNIT_PATH"
-install -D -m 0644 "$REPO_DIR/systemd/opensnitch-trafficd.service" "$UNIT_PATH"
+# Point the unit at the effective install/data directories (they are
+# overridable through TRAFFIC_LIB_DIR / TRAFFIC_DATA_DIR).
+LIB_DIR_SED="${LIB_DIR//&/\\&}"
+DATA_DIR_SED="${DATA_DIR//&/\\&}"
+UNIT_TMP="$(mktemp)"
+sed \
+    -e "s|/usr/local/lib/opensnitch-traffic|${LIB_DIR_SED}|g" \
+    -e "s|/var/lib/opensnitch-traffic|${DATA_DIR_SED}|g" \
+    "$REPO_DIR/systemd/opensnitch-trafficd.service" > "$UNIT_TMP"
+install -D -m 0644 "$UNIT_TMP" "$UNIT_PATH"
+rm -f "$UNIT_TMP"
 if [[ "$NO_SYSTEMD" != "1" ]]; then
     systemctl daemon-reload
     systemctl enable "$SERVICE_NAME"
