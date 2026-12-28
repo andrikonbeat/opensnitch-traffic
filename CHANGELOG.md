@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Connection monitor.** New "Conexiones" button in the Consumo tab shows
+  which applications are trying to connect (read from OpenSnitch's connection
+  log), grouped per app with the destinations they contacted and whether each
+  connection was allowed or denied. One-click allow/block per application,
+  reusing the friendly rule mechanism instead of raw OpenSnitch rules. Requires
+  the opensnitchd daemon to be reporting connections.
 - **Dependency map.** New "Dependencias" button in the Consumo tab opens a
   live map of the running applications and the services/subprocesses they use,
   grouped by application root. It reads `/proc` from the UI (process names and

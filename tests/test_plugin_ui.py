@@ -22,6 +22,8 @@ os.environ["OPENSNITCH_TRAFFIC_LIB"] = COMMON_DIR
 try:
     from PyQt5 import QtWidgets
 
+    import traffic_connview
+    import traffic_connections
     import traffic_dialog
     import traffic_depmap
     import traffic_deptree
@@ -379,6 +381,17 @@ class TrafficDialogSmokeTest(unittest.TestCase):
         self.dialog._on_show_dependencies()
         self.assertIs(self.dialog._deps_dialog, dialog)
 
+    def test_connections_button_opens_monitor(self):
+        self.dialog.refresh(rescan_pids=True)
+        self.dialog._on_show_connections()
+        dialog = getattr(self.dialog, "_conns_dialog", None)
+        self.assertIsInstance(dialog, traffic_connview.ConnectionsDialog)
+        self.assertTrue(dialog.isVisible())
+        # No OpenSnitch DB in the test env -> renders empty without crashing.
+        self.assertEqual(dialog.tree.topLevelItemCount(), 0)
+        self.dialog._on_show_connections()
+        self.assertIs(self.dialog._conns_dialog, dialog)
+
 
 @unittest.skipUnless(_UI_AVAILABLE, "PyQt5/OpenSnitch not available")
 class NodeHelperTest(unittest.TestCase):
@@ -732,6 +745,129 @@ class DependencyMapDialogTest(unittest.TestCase):
         try:
             self.assertEqual(dialog.tree.topLevelItemCount(), 0)
             self.assertIn("0 aplicaciones", dialog.status_label.text())
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+
+class _FakeConnStore:
+    """ConnectionStore stand-in returning canned app groups."""
+
+    def __init__(self, groups):
+        self._groups = groups
+
+    def by_app(self, limit=400):
+        return self._groups
+
+
+class _FakeConnParent:
+    """TrafficDialog stand-in for the connection monitor."""
+
+    def __init__(self):
+        self.actions = []
+
+    def state_for(self, exe):
+        # No rules -> blocked by profile -> primary action is "allow".
+        return rule_helpers.classify_app(exe, [])
+
+    def request_action(self, exe, comm="", action=None):
+        self.actions.append((exe, comm, action))
+        return True
+
+
+def _conn_group(exe, name, dest, action, count=1):
+    allowed = action in ("allow", "accept")
+    return {
+        "process": exe,
+        "connections": [
+            {
+                "time": "2026-12-28 10:00:00", "action": action,
+                "allowed": allowed, "protocol": "tcp", "src_ip": "127.0.0.1",
+                "src_port": "50000", "dst_ip": "1.1.1.1", "dst_host": dest,
+                "dst_port": "443", "uid": "1000", "pid": "42",
+                "process": exe, "rule": "", "destination": dest,
+            }
+        ],
+        "count": count,
+        "last_time": "2026-12-28 10:00:00",
+        "last_action": action,
+        "last_allowed": allowed,
+        "last_destination": dest,
+    }
+
+
+@unittest.skipUnless(_UI_AVAILABLE, "PyQt5/OpenSnitch not available: {0}".format(
+    "" if _UI_AVAILABLE else _UI_IMPORT_ERROR))
+class ConnectionsDialogTest(unittest.TestCase):
+    """The connection monitor renders apps trying to connect and allows acting."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def _make_dialog(self, groups):
+        parent = _FakeConnParent()
+        store = _FakeConnStore(groups)
+        dialog = traffic_connview.ConnectionsDialog(
+            controller=parent, store_factory=lambda: store
+        )
+        return dialog, parent
+
+    def test_renders_apps_and_connection_details(self):
+        dialog, parent = self._make_dialog([
+            _conn_group("/usr/bin/curl", "curl", "evil.com", "deny"),
+        ])
+        try:
+            tree = dialog.tree
+            self.assertEqual(tree.topLevelItemCount(), 1)
+            app = tree.topLevelItem(0)
+            self.assertEqual(app.text(traffic_connview.COL_APP), "curl")
+            self.assertEqual(app.data(traffic_connview.COL_APP,
+                                        traffic_dialog.QtCore.Qt.UserRole),
+                             "/usr/bin/curl")
+            self.assertEqual(app.text(traffic_connview.COL_COUNT), "1")
+            # No allow rules -> blocked by profile -> action is "Permitir".
+            self.assertEqual(app.text(traffic_connview.COL_ACTION), "Permitir")
+            # One connection child: destination:port.
+            self.assertEqual(app.childCount(), 1)
+            child = app.child(0)
+            self.assertEqual(child.text(traffic_connview.COL_APP), "evil.com:443")
+            self.assertEqual(child.text(traffic_connview.COL_STATE), "Bloqueada")
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_action_click_calls_parent_request_action(self):
+        dialog, parent = self._make_dialog([
+            _conn_group("/usr/bin/curl", "curl", "evil.com", "deny"),
+        ])
+        try:
+            index = dialog.tree.model().index(0, traffic_connview.COL_ACTION)
+            dialog._on_item_clicked(index)
+            self.assertEqual(parent.actions, [("/usr/bin/curl", "curl", None)])
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_empty_store_renders_nothing(self):
+        dialog, parent = self._make_dialog([])
+        try:
+            self.assertEqual(dialog.tree.topLevelItemCount(), 0)
+            self.assertIn("Sin conexiones", dialog.status_label.text())
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_store_failure_is_isolated(self):
+        def bad_factory():
+            raise RuntimeError("db gone")
+
+        parent = _FakeConnParent()
+        dialog = traffic_connview.ConnectionsDialog(
+            controller=parent, store_factory=bad_factory
+        )
+        try:
+            self.assertEqual(dialog.tree.topLevelItemCount(), 0)
         finally:
             dialog.close()
             dialog.deleteLater()

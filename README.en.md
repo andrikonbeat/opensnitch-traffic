@@ -185,6 +185,14 @@ of its subprocesses with its own usage (download/upload/total; live mode shows
 per-subprocess rates). Selecting a subprocess row acts on the owning
 application.
 
+### Connection monitor
+
+The **Conexiones** button (Consumo tab) shows which applications are trying to
+connect (from OpenSnitch's connection log), grouped per app with the
+destinations they contacted and whether each connection was allowed or denied.
+Allow/block each app with one click from there, without touching raw OpenSnitch
+rules. Requires the opensnitchd daemon to be reporting connections.
+
 ### Dependency map
 
 The **Dependencias** button (Consumo tab) opens a live map of the running

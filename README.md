@@ -196,6 +196,14 @@ ver cada subproceso con su propio consumo (descarga/subida/total; en modo
 en vivo, su velocidad). Seleccionar un subproceso actúa sobre la aplicación
 dueña.
 
+### Monitor de conexiones
+
+El botón **Conexiones** (pestaña Consumo) muestra qué aplicaciones intentan
+conectarse (según el log de conexiones de OpenSnitch), agrupadas por aplicación
+con los destinos que contactaron y si cada conexión fue permitida o bloqueada.
+Desde ahí permitís o bloqueás cada app con un clic, sin usar las reglas crudas
+de OpenSnitch. Necesita el daemon `opensnitchd` reportando conexiones.
+
 ### Mapa de dependencias
 
 El botón **Dependencias** (pestaña Consumo) abre un mapa en vivo de las

@@ -289,6 +289,16 @@ class TrafficDialog(QtWidgets.QWidget):
         self.deps_button.clicked.connect(self._on_show_dependencies)
         controls.addWidget(self.deps_button)
 
+        # Connection monitor: which apps are trying to connect (needs the
+        # opensnitchd daemon to be reporting connections).
+        self.conns_button = QtWidgets.QPushButton("Conexiones", self)
+        self.conns_button.setToolTip(
+            "Ver qué aplicaciones intentan conectarse y permitir/bloquear cada "
+            "una sin usar las reglas crudas de OpenSnitch"
+        )
+        self.conns_button.clicked.connect(self._on_show_connections)
+        controls.addWidget(self.conns_button)
+
         self.status_label = QtWidgets.QLabel("", self)
         self.status_label.setStyleSheet("color: palette(mid);")
         controls.addWidget(self.status_label, 1)
@@ -714,22 +724,33 @@ class TrafficDialog(QtWidgets.QWidget):
 
         return False, "Acción no soportada: {0}".format(action), False
 
-    def request_action(self, exe, action=None):
+    def state_for(self, exe):
+        """Effective rule state for an application.
+
+        Works for applications in the usage table and for ones seen only in
+        the connection monitor (computed straight from the rules).
+        """
+        row = self._rows_by_exe.get(exe)
+        if row is not None:
+            return row["state"]
+        return rule_helpers.classify_app(exe, self._records)
+
+    def request_action(self, exe, action=None, comm=""):
         if not exe:
             return False
         row = self._rows_by_exe.get(exe)
-        if row is None:
-            return False
-        state = row["state"]
+        state = self.state_for(exe)
+        if not comm and row is not None:
+            comm = row.get("comm", "")
         if action is None:
             action = state.primary_action
         label = rule_helpers.ACTION_LABELS.get(action, action)
-        warning = rule_helpers.critical_warning(exe, row.get("comm", ""))
+        warning = rule_helpers.critical_warning(exe, comm)
         lines = []
         if warning:
             lines.append("⚠ Atención: {0}.".format(warning))
             lines.append("")
-        lines.append("¿{0} «{1}»?".format(label, row.get("comm") or exe))
+        lines.append("¿{0} «{1}»?".format(label, comm or exe))
         lines.append("")
         lines.append(exe)
         lines.append("")
@@ -828,6 +849,18 @@ class TrafficDialog(QtWidgets.QWidget):
         if dialog is None:
             dialog = DependencyMapDialog(self)
             self._deps_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _on_show_connections(self):
+        # Lazy import: the connection monitor is only needed on demand.
+        from traffic_connview import ConnectionsDialog
+
+        dialog = getattr(self, "_conns_dialog", None)
+        if dialog is None:
+            dialog = ConnectionsDialog(self)
+            self._conns_dialog = dialog
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
