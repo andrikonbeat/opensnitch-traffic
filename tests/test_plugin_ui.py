@@ -27,6 +27,8 @@ try:
     import traffic_dialog
     import traffic_depmap
     import traffic_deptree
+    import traffic_profileview
+    import traffic_profiles
     import traffic_rules as rule_helpers
     import traffic as traffic_plugin
     from opensnitch_traffic import db as traffic_db
@@ -391,6 +393,25 @@ class TrafficDialogSmokeTest(unittest.TestCase):
         self.assertEqual(dialog.tree.topLevelItemCount(), 0)
         self.dialog._on_show_connections()
         self.assertIs(self.dialog._conns_dialog, dialog)
+
+    def test_profiles_button_opens_dialog(self):
+        old = os.environ.get("OPENSNITCH_TRAFFIC_PROFILES")
+        os.environ["OPENSNITCH_TRAFFIC_PROFILES"] = os.path.join(
+            self.tmpdir.name, "profiles.json"
+        )
+        try:
+            self.dialog.refresh(rescan_pids=True)
+            self.dialog._on_show_profiles()
+            dialog = getattr(self.dialog, "_profiles_dialog", None)
+            self.assertIsInstance(dialog, traffic_profileview.ProfilesDialog)
+            self.assertTrue(dialog.isVisible())
+            self.dialog._on_show_profiles()
+            self.assertIs(self.dialog._profiles_dialog, dialog)
+        finally:
+            if old is None:
+                os.environ.pop("OPENSNITCH_TRAFFIC_PROFILES", None)
+            else:
+                os.environ["OPENSNITCH_TRAFFIC_PROFILES"] = old
 
 
 @unittest.skipUnless(_UI_AVAILABLE, "PyQt5/OpenSnitch not available")
@@ -868,6 +889,117 @@ class ConnectionsDialogTest(unittest.TestCase):
         )
         try:
             self.assertEqual(dialog.tree.topLevelItemCount(), 0)
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+
+class _FakeProfileBackend:
+    def __init__(self, records):
+        self._records = records
+        self.added = []
+        self.deleted = []
+
+    def rule_records(self):
+        return list(self._records)
+
+    def add_rule(self, rule):
+        self.added.append(rule)
+        return True, "added " + rule.name
+
+    def delete_rule(self, name):
+        self.deleted.append(name)
+        return True, "deleted " + name
+
+
+class _FakeProfileController:
+    def __init__(self, backend):
+        self._backend = backend
+        self.refreshed = 0
+
+    def refresh(self, rescan_pids=False):
+        self.refreshed += 1
+
+
+def _allow_rec(exe):
+    return {
+        "name": "060-ui-allow-" + exe.split("/")[-1], "enabled": True,
+        "action": "allow", "operator_type": "simple",
+        "operator_operand": "process.path", "operator_data": exe,
+    }
+
+
+@unittest.skipUnless(_UI_AVAILABLE, "PyQt5/OpenSnitch not available: {0}".format(
+    "" if _UI_AVAILABLE else _UI_IMPORT_ERROR))
+class ProfilesDialogTest(unittest.TestCase):
+    """The profiles dialog saves/activates/deletes named allowlists safely."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmpdir.name, "profiles.json")
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _make(self, records):
+        backend = _FakeProfileBackend(records)
+        controller = _FakeProfileController(backend)
+        dialog = traffic_profileview.ProfilesDialog(
+            controller=controller, profiles_path=self.path
+        )
+        return dialog, backend, controller
+
+    def test_save_current_as_snapshots_allowed_apps(self):
+        dialog, backend, controller = self._make([_allow_rec("/usr/bin/git")])
+        try:
+            self.assertTrue(dialog._save_current_as("Trabajo"))
+            profiles = traffic_profiles.load_profiles(self.path)
+            self.assertEqual(profiles["Trabajo"]["apps"], ["/usr/bin/git"])
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_activate_reconciles_ui_rules_only(self):
+        # curl currently allowed by the UI; the profile allows git instead.
+        dialog, backend, controller = self._make([_allow_rec("/usr/bin/curl")])
+        try:
+            traffic_profiles.save_profiles(
+                {"Trabajo": {"apps": ["/usr/bin/git"], "created": ""}}, self.path
+            )
+            self.assertTrue(dialog._activate("Trabajo"))
+            # curl's UI allow rule removed, git's added; controller refreshed.
+            self.assertIn("060-ui-allow-curl", backend.deleted)
+            self.assertEqual(len(backend.added), 1)
+            self.assertEqual(backend.added[0].operator.data, "/usr/bin/git")
+            self.assertEqual(controller.refreshed, 1)
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_delete_removes_profile_without_touching_rules(self):
+        dialog, backend, controller = self._make([])
+        try:
+            traffic_profiles.save_profiles(
+                {"A": {"apps": ["/usr/bin/x"], "created": ""}}, self.path
+            )
+            self.assertTrue(dialog._delete("A"))
+            self.assertEqual(traffic_profiles.load_profiles(self.path), {})
+            # Deleting a profile never touches active rules.
+            self.assertEqual(backend.added, [])
+            self.assertEqual(backend.deleted, [])
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_activate_missing_profile_is_noop(self):
+        dialog, backend, controller = self._make([])
+        try:
+            self.assertFalse(dialog._activate("Nope"))
+            self.assertEqual(backend.added, [])
         finally:
             dialog.close()
             dialog.deleteLater()

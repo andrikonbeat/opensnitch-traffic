@@ -299,6 +299,15 @@ class TrafficDialog(QtWidgets.QWidget):
         self.conns_button.clicked.connect(self._on_show_connections)
         controls.addWidget(self.conns_button)
 
+        # Profiles: switch between named allowlists (safe: deny-by-default stays).
+        self.profiles_button = QtWidgets.QPushButton("Perfiles", self)
+        self.profiles_button.setToolTip(
+            "Guardar y cambiar entre listas de aplicaciones permitidas "
+            "(perfiles). No altera el deny-by-default ni las apps críticas."
+        )
+        self.profiles_button.clicked.connect(self._on_show_profiles)
+        controls.addWidget(self.profiles_button)
+
         self.status_label = QtWidgets.QLabel("", self)
         self.status_label.setStyleSheet("color: palette(mid);")
         controls.addWidget(self.status_label, 1)
@@ -861,6 +870,18 @@ class TrafficDialog(QtWidgets.QWidget):
         if dialog is None:
             dialog = ConnectionsDialog(self)
             self._conns_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _on_show_profiles(self):
+        # Lazy import: the profiles dialog is only needed on demand.
+        from traffic_profileview import ProfilesDialog
+
+        dialog = getattr(self, "_profiles_dialog", None)
+        if dialog is None:
+            dialog = ProfilesDialog(self)
+            self._profiles_dialog = dialog
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Allowlist profiles.** New "Perfiles" button in the Consumo tab lets you
+  save the current set of allowed applications as a named profile and switch
+  between profiles. Safe by design: activating a profile only reconciles the
+  UI-managed allow rules (`060-ui-allow-*`); the deny-by-default action and the
+  base `/etc/opensnitchd/rules` (VPN, DNS, terminals) are never touched, so
+  switching can never lock you out. Profiles persist under
+  `~/.config/opensnitch-traffic/profiles.json`.
 - **Connection monitor.** New "Conexiones" button in the Consumo tab shows
   which applications are trying to connect (read from OpenSnitch's connection
   log), grouped per app with the destinations they contacted and whether each

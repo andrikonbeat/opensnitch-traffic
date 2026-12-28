@@ -196,6 +196,16 @@ ver cada subproceso con su propio consumo (descarga/subida/total; en modo
 en vivo, su velocidad). Seleccionar un subproceso actúa sobre la aplicación
 dueña.
 
+### Perfiles (listas de permitidos)
+
+El botón **Perfiles** (pestaña Consumo) guarda el conjunto actual de
+aplicaciones permitidas como un perfil con nombre, y te deja cambiar entre
+perfiles. **Seguro por diseño**: activar un perfil solo ajusta las reglas de
+permiso de la interfaz (`060-ui-allow-*`); la acción deny-by-default y las
+reglas base de `/etc/opensnitchd/rules` (VPN, DNS, terminales) nunca se tocan,
+así que cambiar de perfil nunca te deja sin internet. Se guardan en
+`~/.config/opensnitch-traffic/profiles.json`.
+
 ### Monitor de conexiones
 
 El botón **Conexiones** (pestaña Consumo) muestra qué aplicaciones intentan

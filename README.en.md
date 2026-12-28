@@ -185,6 +185,16 @@ of its subprocesses with its own usage (download/upload/total; live mode shows
 per-subprocess rates). Selecting a subprocess row acts on the owning
 application.
 
+### Profiles (allowlists)
+
+The **Perfiles** button (Consumo tab) saves the current set of allowed
+applications as a named profile and lets you switch between profiles. **Safe by
+design**: activating a profile only reconciles the UI-managed allow rules
+(`060-ui-allow-*`); the deny-by-default action and the base
+`/etc/opensnitchd/rules` (VPN, DNS, terminals) are never touched, so switching
+profiles can never lock you out. Profiles persist under
+`~/.config/opensnitch-traffic/profiles.json`.
+
 ### Connection monitor
 
 The **Conexiones** button (Consumo tab) shows which applications are trying to
