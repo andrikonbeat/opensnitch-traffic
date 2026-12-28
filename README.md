@@ -63,14 +63,14 @@ completa del sistema), y nunca modifica las reglas de tu perfil.
 
 | | Funcionalidad | Detalles |
 |---|---|---|
-| <img src="docs/icons/activity.svg" width="24" height="24" alt="Monitor"> | **Monitor en tiempo real** | Tasas RX/TX por aplicación en vivo: el colector muestrea cada segundo y la pestaña se refresca cada 2 segundos. |
-| <img src="docs/icons/bar-chart.svg" width="24" height="24" alt="Resúmenes"> | **Resúmenes de consumo** | Tarjetas fijas: *Hoy*, *Este mes*, *Últimos 7 días*, *Velocidad actual*. |
-| <img src="docs/icons/calendar.svg" width="24" height="24" alt="Rangos"> | **Rangos flexibles** | Filtra la tabla por *Tiempo real*, *Hoy*, *Ayer*, *Mes* o un rango *Personalizado* de fechas. |
-| <img src="docs/icons/shield.svg" width="24" height="24" alt="Bloquear"> | **Bloquear / Permitir desde la UI** | Crea reglas gestionadas `050-ui-deny-*` / `060-ui-allow-*`; diálogo de confirmación + aviso de proceso crítico. |
-| <img src="docs/icons/calculator.svg" width="24" height="24" alt="Contabilidad"> | **Contabilidad precisa** | Resta el payload del túnel VPN para que el proceso VPN muestre solo su propio overhead (sin doble conteo). |
-| <img src="docs/icons/plug.svg" width="24" height="24" alt="Integración"> | **Integración profunda con OpenSnitch** | Se ejecuta como una pestaña nativa dentro de la ventana de OpenSnitch — sin ventana flotante separada. |
-| <img src="docs/icons/refresh-cw.svg" width="24" height="24" alt="Idempotente"> | **Instalación / desinstalación idempotente** | `install.sh` / `uninstall.sh` repetibles con limpieza de reglas + datos. |
-| <img src="docs/icons/shield-check.svg" width="24" height="24" alt="Seguro"> | **Seguro para el perfil** | Solo añade sus propias reglas; nunca toca tu perfil deny-by-default. |
+| <img src="docs/icons/activity.svg" width="32" height="32" alt="Monitor"> | **Monitor&nbsp;en&nbsp;tiempo&nbsp;real** | Tasas RX/TX por aplicación en vivo: el colector muestrea cada segundo y la pestaña se refresca cada 2 segundos. |
+| <img src="docs/icons/bar-chart.svg" width="32" height="32" alt="Resúmenes"> | **Resúmenes&nbsp;de&nbsp;consumo** | Tarjetas fijas: *Hoy*, *Este mes*, *Últimos 7 días*, *Velocidad actual*. |
+| <img src="docs/icons/calendar.svg" width="32" height="32" alt="Rangos"> | **Rangos&nbsp;flexibles** | Filtra la tabla por *Tiempo real*, *Hoy*, *Ayer*, *Mes* o un rango *Personalizado* de fechas. |
+| <img src="docs/icons/shield.svg" width="32" height="32" alt="Bloquear"> | **Bloquear&nbsp;/&nbsp;Permitir&nbsp;desde&nbsp;la&nbsp;UI** | Crea reglas gestionadas `050-ui-deny-*` / `060-ui-allow-*`; diálogo de confirmación + aviso de proceso crítico. |
+| <img src="docs/icons/calculator.svg" width="32" height="32" alt="Contabilidad"> | **Contabilidad&nbsp;precisa** | Resta el payload del túnel VPN para que el proceso VPN muestre solo su propio overhead (sin doble conteo). |
+| <img src="docs/icons/plug.svg" width="32" height="32" alt="Integración"> | **Integración&nbsp;profunda&nbsp;con&nbsp;OpenSnitch** | Se ejecuta como una pestaña nativa dentro de la ventana de OpenSnitch — sin ventana flotante separada. |
+| <img src="docs/icons/refresh-cw.svg" width="32" height="32" alt="Idempotente"> | **Instalación&nbsp;/&nbsp;desinstalación&nbsp;idempotente** | `install.sh` / `uninstall.sh` repetibles con limpieza de reglas + datos. |
+| <img src="docs/icons/shield-check.svg" width="32" height="32" alt="Seguro"> | **Seguro&nbsp;para&nbsp;el&nbsp;perfil** | Solo añade sus propias reglas; nunca toca tu perfil deny-by-default. |
 
 ## ¿Cómo se ve?
 
