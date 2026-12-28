@@ -96,6 +96,42 @@ class BuildAppTreesTests(unittest.TestCase):
         labels = {t.label for t in trees}
         self.assertEqual(labels, {"bash", "git"})
 
+    def test_shell_launched_app_is_not_duplicated_under_terminal_root(self):
+        procs = [
+            _proc(100, 1, "gnome-terminal-server", exe="/usr/libexec/gnome-terminal-server"),
+            _proc(200, 100, "bash", exe="/usr/bin/bash"),
+            _proc(300, 200, "curl", exe="/usr/bin/curl"),
+        ]
+        trees = deptree.build_app_trees(procs)
+        seen = []
+
+        def walk(node):
+            seen.append(node.pid)
+            for child in node.children:
+                walk(child)
+
+        for tree in trees:
+            walk(tree)
+        self.assertEqual(sorted(seen), [100, 200, 300])
+
+    def test_top_level_apps_are_not_duplicated_under_systemd_root(self):
+        procs = [
+            _proc(1, 0, "systemd", exe="/usr/lib/systemd/systemd"),
+            _proc(50, 1, "systemd", exe="/usr/lib/systemd/systemd"),
+            _proc(60, 1, "firefox", exe="/usr/lib/firefox/firefox"),
+        ]
+        trees = deptree.build_app_trees(procs)
+        seen = []
+
+        def walk(node):
+            seen.append(node.pid)
+            for child in node.children:
+                walk(child)
+
+        for tree in trees:
+            walk(tree)
+        self.assertEqual(sorted(seen), [1, 50, 60])
+
     def test_trees_sorted_by_label(self):
         procs = [
             _proc(1, 1, "zsh", exe="/usr/bin/zsh"),  # shell parent of nothing

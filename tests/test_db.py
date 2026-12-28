@@ -137,7 +137,9 @@ class DbTests(unittest.TestCase):
         self.assertEqual(db.human_bytes(0), "0 B")
         self.assertEqual(db.human_bytes(1023), "1023 B")
         self.assertEqual(db.human_bytes(1024), "1.00 KiB")
+        self.assertEqual(db.human_bytes(1024 * 1024 - 1), "1.00 MiB")
         self.assertEqual(db.human_bytes(1024 * 1024 * 3), "3.00 MiB")
+        self.assertEqual(db.human_bytes(1024 * 1024 * 1024 - 1), "1.00 GiB")
         self.assertEqual(db.format_rate(1536), "1.50 KiB/s".replace("1.50", "1.5"))
 
     def test_readonly_connection_reads_but_cannot_write(self):

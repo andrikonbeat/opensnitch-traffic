@@ -162,16 +162,29 @@ def build_app_trees(procs: List[ProcInfo]) -> List[TreeNode]:
     """Group ``procs`` into application-rooted dependency trees.
 
     Each top-level application becomes a tree root; its subprocesses hang
-    beneath it as nested children.  Trees are sorted by label for a stable
-    display order.
+    beneath it as nested children.  A process belongs to exactly one tree
+    (the one rooted at its application root), so apps launched from a shell
+    or started by init are not duplicated under their technical parent.
+    Trees are sorted by label for a stable display order.
     """
     by_pid: Dict[int, ProcInfo] = {p.pid: p for p in procs}
+    app_roots: Dict[int, int] = {
+        proc.pid: find_app_root(proc.pid, by_pid) for proc in procs
+    }
+
     children: Dict[int, List[int]] = {}
     for proc in procs:
-        children.setdefault(proc.ppid, []).append(proc.pid)
+        root_pid = app_roots[proc.pid]
+        if proc.pid == root_pid:
+            continue
+        # Only attach to a parent in the same application tree; a process
+        # whose parent belongs to another app (e.g. a shell or init) would
+        # otherwise be duplicated in both trees.
+        if app_roots.get(proc.ppid) == root_pid:
+            children.setdefault(proc.ppid, []).append(proc.pid)
 
     root_pids = [
-        proc.pid for proc in procs if find_app_root(proc.pid, by_pid) == proc.pid
+        proc.pid for proc in procs if app_roots[proc.pid] == proc.pid
     ]
 
     trees: List[TreeNode] = []

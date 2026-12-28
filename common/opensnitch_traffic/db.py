@@ -517,9 +517,19 @@ def human_bytes(value, precision=2):
     value = abs(value)
     units = ["B", "KiB", "MiB", "GiB", "TiB"]
     idx = 0
-    while value >= 1024.0 and idx < len(units) - 1:
-        value /= 1024.0
-        idx += 1
+    while idx < len(units) - 1:
+        if value >= 1024.0:
+            value /= 1024.0
+            idx += 1
+            continue
+        # Avoid showing values that round up to "1024.00 KiB": promote to the
+        # next unit when the displayed precision would reach 1024.
+        decimals = 0 if idx == 0 else precision
+        if round(value, decimals) >= 1024.0:
+            value /= 1024.0
+            idx += 1
+            continue
+        break
     if idx == 0:
         return "{0}{1:.0f} {2}".format(sign, value, units[idx])
     return "{0}{1:.{2}f} {3}".format(sign, value, precision, units[idx])

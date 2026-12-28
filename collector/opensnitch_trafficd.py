@@ -351,7 +351,13 @@ class NethogsDeltaTracker:
             exe = self._resolver(sample.pid, sample.name) or sample.name
             comm = os.path.basename(exe) or os.path.basename(sample.name) or "unknown"
             grouped = app_map.get(sample.pid)
-            app = grouped[0] if grouped and grouped[0] else exe
+            # The grouper reports "unknown" when the process vanished before
+            # /proc could be read; fall back to the nethogs-reported exe so
+            # unrelated short-lived processes are not lumped under "unknown".
+            if grouped and grouped[0] and grouped[0] != "unknown":
+                app = grouped[0]
+            else:
+                app = exe
             agg_key = (exe, comm, sample.uid, app)
             acc = aggregated.setdefault(agg_key, [0, 0])
             acc[0] += delta_rx
@@ -681,24 +687,69 @@ class VpnTunnelAdjuster:
             del self._prev[name]
         return tun_rx, tun_tx
 
+    @staticmethod
+    def _split_payload(amounts, budget):
+        """Split ``budget`` bytes across ``amounts`` proportionally.
+
+        The shares never exceed the amount they are taken from and their sum
+        is exactly ``min(budget, sum(amounts))``, so the tunnel payload is
+        subtracted once in total even with several VPN processes.
+        """
+        total = sum(amounts)
+        if total <= 0 or budget <= 0:
+            return [0] * len(amounts)
+        target = min(int(budget), total)
+        if target == total:
+            return list(amounts)
+        raw = [amount * target for amount in amounts]
+        shares = [value // total for value in raw]
+        remaining = target - sum(shares)
+        order = sorted(
+            range(len(amounts)), key=lambda index: (-(raw[index] % total), index)
+        )
+        for index in order[:remaining]:
+            shares[index] += 1
+        return [min(share, amount) for share, amount in zip(shares, amounts)]
+
     def adjust(self, events, ts=None):
         if not self.patterns or not events:
+            return events
+        vpn_positions = [
+            index for index, event in enumerate(events)
+            if self._is_vpn_process(event)
+        ]
+        if not vpn_positions:
             return events
         tun_rx, tun_tx = self.tun_delta(ts)
         if tun_rx <= 0 and tun_tx <= 0:
             return events
+        vpn_events = [events[index] for index in vpn_positions]
+        rx_shares = self._split_payload(
+            [max(event.rx, 0) for event in vpn_events], tun_rx
+        )
+        tx_shares = self._split_payload(
+            [max(event.tx, 0) for event in vpn_events], tun_tx
+        )
+        adjustments = {
+            position: (rx_share, tx_share)
+            for position, rx_share, tx_share in zip(
+                vpn_positions, rx_shares, tx_shares
+            )
+        }
         adjusted = []
-        for event in events:
-            if self._is_vpn_process(event):
-                rx = max(event.rx - tun_rx, 0)
-                tx = max(event.tx - tun_tx, 0)
-                if rx <= 0 and tx <= 0:
-                    continue
-                event = Event(
-                    exe=event.exe, comm=event.comm, uid=event.uid, app=event.app,
-                    rx=rx, tx=tx
-                )
-            adjusted.append(event)
+        for index, event in enumerate(events):
+            if index not in adjustments:
+                adjusted.append(event)
+                continue
+            rx_share, tx_share = adjustments[index]
+            rx = max(event.rx - rx_share, 0)
+            tx = max(event.tx - tx_share, 0)
+            if rx <= 0 and tx <= 0:
+                continue
+            adjusted.append(Event(
+                exe=event.exe, comm=event.comm, uid=event.uid, app=event.app,
+                rx=rx, tx=tx
+            ))
         return adjusted
 
 

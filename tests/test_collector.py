@@ -134,6 +134,22 @@ class DeltaTrackerTests(unittest.TestCase):
         self.assertEqual(events[0].tx, 10)
         self.assertEqual(events[0].rx, 10)
 
+    def test_unknown_grouper_falls_back_to_exe(self):
+        # When the process is gone before /proc can be read, the grouper
+        # reports "unknown": the tracker must attribute the bytes to the
+        # nethogs-reported executable instead of lumping them under "unknown".
+        tracker = daemon.NethogsDeltaTracker(
+            exe_resolver=lambda pid, fallback: fallback or "unknown",
+            grouper=lambda pids: {pid: ("unknown", "unknown") for pid in pids},
+        )
+        tracker.update([daemon.RawSample("curl", 10, 1000, 10, 20)])
+        events = tracker.update([daemon.RawSample("curl", 10, 1000, 30, 50)])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].exe, "curl")
+        self.assertEqual(events[0].app, "curl")
+        self.assertEqual(events[0].rx, 30)
+        self.assertEqual(events[0].tx, 20)
+
     def test_auto_backend_requires_nethogs(self):
         with mock.patch.object(daemon.shutil, "which", return_value=None):
             with self.assertRaises(daemon.BackendError):
@@ -328,6 +344,32 @@ class VpnTunnelAdjusterTests(unittest.TestCase):
             result = self.adjuster.adjust([vpn], ts=2)
         # rx capped at 0, tx already 0 -> the whole event is dropped.
         self.assertEqual(result, [])
+
+    def test_tun_payload_is_subtracted_once_across_multiple_vpn_processes(self):
+        openvpn = daemon.Event(exe="/usr/sbin/openvpn", comm="openvpn", uid=0, rx=6000, tx=4000)
+        windscribe = daemon.Event(
+            exe="/opt/windscribe/Windscribe", comm="Windscribe", uid=1000, rx=4000, tx=1000
+        )
+        with self._set_tun(100000, 50000):
+            self.adjuster.adjust([openvpn, windscribe], ts=1)  # seed
+        with self._set_tun(105000, 52000):  # +5000 rx / +2000 tx tunnel payload
+            result = self.adjuster.adjust([openvpn, windscribe], ts=2)
+        by_exe = {e.exe: e for e in result}
+        # 5000 rx split 60/40 and 2000 tx split 80/20: subtracted exactly once.
+        self.assertEqual(by_exe["/usr/sbin/openvpn"].rx, 3000)
+        self.assertEqual(by_exe["/opt/windscribe/Windscribe"].rx, 2000)
+        self.assertEqual(by_exe["/usr/sbin/openvpn"].tx, 2400)
+        self.assertEqual(by_exe["/opt/windscribe/Windscribe"].tx, 600)
+
+    def test_multiple_vpn_processes_drop_when_payload_exceeds_outer_bytes(self):
+        openvpn = daemon.Event(exe="/usr/sbin/openvpn", comm="openvpn", uid=0, rx=300, tx=0)
+        windscribe = daemon.Event(
+            exe="/opt/windscribe/Windscribe", comm="Windscribe", uid=1000, rx=200, tx=0
+        )
+        with self._set_tun(100000, 50000):
+            self.adjuster.adjust([openvpn, windscribe], ts=1)  # seed
+        with self._set_tun(101000, 50000):  # +1000 rx > 300 + 200
+            self.assertEqual(self.adjuster.adjust([openvpn, windscribe], ts=2), [])
 
     def test_disabled_patterns_return_events_unchanged(self):
         adjuster = daemon.VpnTunnelAdjuster(processes=())
