@@ -769,7 +769,7 @@ class TrafficDialog(QtWidgets.QWidget):
         warning = rule_helpers.critical_warning(exe, comm)
         lines = []
         if warning:
-            lines.append("⚠ Atención: {0}.".format(warning))
+            lines.append("Atención: {0}.".format(warning))
             lines.append("")
         lines.append("¿{0} «{1}»?".format(label, comm or exe))
         lines.append("")

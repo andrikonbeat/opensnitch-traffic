@@ -190,6 +190,27 @@ class DbTests(unittest.TestCase):
         self.assertEqual(len(procs), 1)
         self.assertEqual(procs[0]["exe"], "/usr/bin/app")
 
+    def test_app_row_label_uses_owning_app_not_subprocess_comm(self):
+        ts = ts_for(2026, 12, 20, 10, 0, 0)
+        events = [
+            EventApp("/usr/bin/git", "git", 1000, 100, 50, "/usr/bin/git"),
+            EventApp(
+                "/usr/lib/git-core/git-remote-https", "git-remote-https",
+                1000, 200, 50, "/usr/bin/git",
+            ),
+            EventApp(
+                "/usr/bin/openvpn", "openvpn", 0, 10, 10,
+                "/usr/lib/nm-openvpn-service",
+            ),
+            EventApp("curl", "sqcli", 1000, 1, 1, "unknown"),
+        ]
+        self.store.record_events(events, ts, interval_seconds=1.0)
+        rows = db.query_range_by_app(self.conn, "2026-12-20", "2026-12-20")
+        labels = {row["app"]: row["comm"] for row in rows}
+        self.assertEqual(labels["/usr/bin/git"], "git")
+        self.assertEqual(labels["/usr/lib/nm-openvpn-service"], "nm-openvpn-service")
+        self.assertEqual(labels["unknown"], "unknown")
+
     def test_query_all_app_processes_one_query_for_the_tree(self):
         ts = ts_for(2026, 12, 20, 10, 0, 0)
         events = [

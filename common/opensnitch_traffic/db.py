@@ -268,7 +268,9 @@ def query_range_by_app(conn, start_day, end_day):
         {
             "exe": r["app"],
             "app": r["app"],
-            "comm": r["comm"] or os.path.basename(r["app"] or ""),
+            # Name the app row after the owning application executable, not
+            # whichever subprocess comm happens to sort last in the group.
+            "comm": os.path.basename(r["app"] or "") or r["comm"] or "",
             "uid": r["uid"] if r["uid"] is not None else -1,
             "rx_bytes": int(r["rx_bytes"] or 0),
             "tx_bytes": int(r["tx_bytes"] or 0),
