@@ -196,6 +196,13 @@ ver cada subproceso con su propio consumo (descarga/subida/total; en modo
 en vivo, su velocidad). Seleccionar un subproceso actúa sobre la aplicación
 dueña.
 
+### Mapa de dependencias
+
+El botón **Dependencias** (pestaña Consumo) abre un mapa en vivo de las
+aplicaciones y servicios en ejecución, agrupados por aplicación raíz, para
+detectar de un vistazo qué app se sirve de qué subproceso/servicio. Lee
+`/proc` desde la interfaz, así que funciona **sin** el daemon de OpenSnitch.
+
 ### Gestión de reglas
 
 Las acciones de bloquear/permitir crean reglas de OpenSnitch denominadas

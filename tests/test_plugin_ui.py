@@ -23,6 +23,8 @@ try:
     from PyQt5 import QtWidgets
 
     import traffic_dialog
+    import traffic_depmap
+    import traffic_deptree
     import traffic_rules as rule_helpers
     import traffic as traffic_plugin
     from opensnitch_traffic import db as traffic_db
@@ -367,6 +369,16 @@ class TrafficDialogSmokeTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("100-allow-ghostty", calls[0][1])
 
+    def test_dependencies_button_opens_dependency_map(self):
+        self.dialog.refresh(rescan_pids=True)
+        self.dialog._on_show_dependencies()
+        dialog = getattr(self.dialog, "_deps_dialog", None)
+        self.assertIsInstance(dialog, traffic_depmap.DependencyMapDialog)
+        self.assertTrue(dialog.isVisible())
+        # Opening it again reuses the same dialog instance.
+        self.dialog._on_show_dependencies()
+        self.assertIs(self.dialog._deps_dialog, dialog)
+
 
 @unittest.skipUnless(_UI_AVAILABLE, "PyQt5/OpenSnitch not available")
 class NodeHelperTest(unittest.TestCase):
@@ -647,6 +659,82 @@ class SubprocessTreeTest(unittest.TestCase):
         self.app.processEvents()
         # The action buttons act on the owning application (git).
         self.assertTrue(self.dialog.primary_button.isEnabled())
+
+
+@unittest.skipUnless(_UI_AVAILABLE, "PyQt5/OpenSnitch not available: {0}".format(
+    "" if _UI_AVAILABLE else _UI_IMPORT_ERROR))
+class DependencyMapDialogTest(unittest.TestCase):
+    """The dependency map dialog renders the process tree from a scanner."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def _fake_scanner(self):
+        def scan():
+            return [
+                traffic_deptree.ProcInfo(20, 1, "git", 1000, "/usr/bin/git"),
+                traffic_deptree.ProcInfo(
+                    21, 20, "git-remote-http", 1000,
+                    "/usr/lib/git-core/git-remote-http",
+                ),
+                traffic_deptree.ProcInfo(
+                    30, 1, "firefox", 1000, "/usr/lib/firefox/firefox"
+                ),
+            ]
+        return scan
+
+    def _make_dialog(self, scanner=None):
+        return traffic_depmap.DependencyMapDialog(scanner=scanner or self._fake_scanner())
+
+    def test_dialog_renders_apps_and_subprocesses(self):
+        dialog = self._make_dialog()
+        try:
+            tree = dialog.tree
+            self.assertEqual(tree.topLevelItemCount(), 2)
+            by_name = {
+                tree.topLevelItem(i).text(traffic_depmap.COL_NAME):
+                    tree.topLevelItem(i)
+                for i in range(tree.topLevelItemCount())
+            }
+            self.assertEqual(set(by_name), {"git", "firefox"})
+            git = by_name["git"]
+            self.assertEqual(git.childCount(), 1)
+            helper = git.child(0)
+            self.assertEqual(helper.text(traffic_depmap.COL_NAME), "git-remote-http")
+            self.assertEqual(helper.text(traffic_depmap.COL_PID), "21")
+            self.assertEqual(
+                helper.text(traffic_depmap.COL_EXE),
+                "/usr/lib/git-core/git-remote-http",
+            )
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_top_level_apps_expanded_by_default(self):
+        dialog = self._make_dialog()
+        try:
+            tree = dialog.tree
+            git = next(
+                tree.topLevelItem(i) for i in range(tree.topLevelItemCount())
+                if tree.topLevelItem(i).text(traffic_depmap.COL_NAME) == "git"
+            )
+            self.assertTrue(git.isExpanded())
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_scan_failure_is_isolated(self):
+        def bad_scanner():
+            raise RuntimeError("boom")
+
+        dialog = self._make_dialog(scanner=bad_scanner)
+        try:
+            self.assertEqual(dialog.tree.topLevelItemCount(), 0)
+            self.assertIn("0 aplicaciones", dialog.status_label.text())
+        finally:
+            dialog.close()
+            dialog.deleteLater()
 
 
 if __name__ == "__main__":

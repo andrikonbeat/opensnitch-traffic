@@ -279,6 +279,16 @@ class TrafficDialog(QtWidgets.QWidget):
         self.rules_button.clicked.connect(self._on_view_rules_clicked)
         controls.addWidget(self.rules_button)
 
+        # Dependency map: live process tree (apps and the services they use).
+        # Works without the opensnitchd daemon (reads /proc from the UI).
+        self.deps_button = QtWidgets.QPushButton("Dependencias", self)
+        self.deps_button.setToolTip(
+            "Ver qué aplicaciones y servicios están en ejecución y cómo están "
+            "vinculados (mapa de dependencias)"
+        )
+        self.deps_button.clicked.connect(self._on_show_dependencies)
+        controls.addWidget(self.deps_button)
+
         self.status_label = QtWidgets.QLabel("", self)
         self.status_label.setStyleSheet("color: palette(mid);")
         controls.addWidget(self.status_label, 1)
@@ -809,6 +819,18 @@ class TrafficDialog(QtWidgets.QWidget):
     def _on_view_rules_clicked(self):
         if self._selected_exe:
             self._show_rules(self._selected_exe)
+
+    def _on_show_dependencies(self):
+        # Lazy import: the dependency dialog is only needed on demand.
+        from traffic_depmap import DependencyMapDialog
+
+        dialog = getattr(self, "_deps_dialog", None)
+        if dialog is None:
+            dialog = DependencyMapDialog(self)
+            self._deps_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def _show_rules(self, exe):
         matched = rule_helpers.matching_rules(exe, self._records)

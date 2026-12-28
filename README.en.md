@@ -185,6 +185,13 @@ of its subprocesses with its own usage (download/upload/total; live mode shows
 per-subprocess rates). Selecting a subprocess row acts on the owning
 application.
 
+### Dependency map
+
+The **Dependencias** button (Consumo tab) opens a live map of the running
+applications and services, grouped by application root, so you can spot at a
+glance which app uses which subprocess/service. It reads `/proc` from the UI,
+so it works **without** the OpenSnitch daemon.
+
 ### Rule management
 
 Block/allow actions create OpenSnitch rules named `050-ui-deny-<slug>` and

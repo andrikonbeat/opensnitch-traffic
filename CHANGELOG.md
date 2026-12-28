@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Dependency map.** New "Dependencias" button in the Consumo tab opens a
+  live map of the running applications and the services/subprocesses they use,
+  grouped by application root. It reads `/proc` from the UI (process names and
+  parent links are world-readable), so it works **without** the opensnitchd
+  daemon. First layer of the dependency map; the network layer (which app
+  connects through which service) arrives with daemon-based connection
+  monitoring.
 - **Expandable per-subprocess usage tree.** The Consumo table is now a tree:
   expand an application to see each of its subprocesses with its own
   download/upload/total usage (live mode shows per-subprocess rates). The
