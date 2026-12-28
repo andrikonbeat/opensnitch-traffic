@@ -44,6 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under their application instead of appearing as separate rows. Disable with
   `--no-app-grouping`.
 
+### Changed
+
+- **README presentation.** Custom SVG icons replace emojis in the feature table
+  and the warning dialog; the header now has a project logo, a collapsible table
+  of contents and a real screenshot of the **Consumo** tab (`docs/consumo.png`).
+- **Application row labels.** Application rows are named after the owning
+  application executable, not whichever subprocess `comm` sorts last in the
+  group (e.g. `git` no longer appears as `git-remote-https`).
+
 ### Fixed
 
 - **Dependency map no longer duplicates processes.** Each process is shown

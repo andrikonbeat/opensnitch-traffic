@@ -2,6 +2,8 @@
 
 <div align="center">
 
+<img src="docs/logo.svg" alt="opensnitch-traffic" width="96" height="96">
+
 # opensnitch-traffic
 
 **Monitor de consumo de datos por aplicación y control de bloqueo/desbloqueo para [OpenSnitch](https://github.com/evilsocket/opensnitch).**
@@ -17,6 +19,25 @@ y bloquéala o permítela directamente desde la ventana de OpenSnitch.
 </div>
 
 ---
+
+<details>
+<summary><strong>Índice</strong></summary>
+
+- [¿Qué es esto?](#qué-es-esto)
+- [Funcionalidades](#funcionalidades)
+- [¿Cómo se ve?](#cómo-se-ve)
+- [Arquitectura](#arquitectura)
+- [Requisitos](#requisitos)
+- [Instalación](#instalación)
+- [Uso](#uso)
+- [Desinstalación](#desinstalación)
+- [Cómo funciona (notas)](#cómo-funciona-notas)
+- [Solución de problemas](#solución-de-problemas)
+- [Desarrollo](#desarrollo)
+- [Contribuir](#contribuir)
+- [Licencia](#licencia)
+
+</details>
 
 ## ¿Qué es esto?
 
@@ -42,30 +63,33 @@ completa del sistema), y nunca modifica las reglas de tu perfil.
 
 | Funcionalidad | Detalles |
 |---|---|
-| 🔴 **Monitor en tiempo real** | Tasas RX/TX por aplicación en vivo: el colector muestrea cada segundo y la pestaña se refresca cada 2 segundos. |
-| 📊 **Resúmenes de consumo** | Tarjetas fijas: *Hoy*, *Este mes*, *Últimos 7 días*, *Velocidad actual*. |
-| 🗓️ **Rangos flexibles** | Filtra la tabla por *Tiempo real*, *Hoy*, *Ayer*, *Mes* o un rango *Personalizado* de fechas. |
-| 🚫 **Bloquear / Permitir desde la UI** | Crea reglas gestionadas `050-ui-deny-*` / `060-ui-allow-*`; diálogo de confirmación + aviso de proceso crítico. |
-| 🧮 **Contabilidad precisa** | Resta el payload del túnel VPN para que el proceso VPN muestre solo su propio overhead (sin doble conteo). |
-| 🧩 **Integración profunda con OpenSnitch** | Se ejecuta como una pestaña nativa dentro de la ventana de OpenSnitch — sin ventana flotante separada. |
-| 🔁 **Instalación / desinstalación idempotente** | `install.sh` / `uninstall.sh` repetibles con limpieza de reglas + datos. |
-| 🛡️ **Seguro para el perfil** | Solo añade sus propias reglas; nunca toca tu perfil deny-by-default. |
+| <img src="docs/icons/activity.svg" width="18" height="18" alt="Monitor"> **Monitor en tiempo real** | Tasas RX/TX por aplicación en vivo: el colector muestrea cada segundo y la pestaña se refresca cada 2 segundos. |
+| <img src="docs/icons/bar-chart.svg" width="18" height="18" alt="Resúmenes"> **Resúmenes de consumo** | Tarjetas fijas: *Hoy*, *Este mes*, *Últimos 7 días*, *Velocidad actual*. |
+| <img src="docs/icons/calendar.svg" width="18" height="18" alt="Rangos"> **Rangos flexibles** | Filtra la tabla por *Tiempo real*, *Hoy*, *Ayer*, *Mes* o un rango *Personalizado* de fechas. |
+| <img src="docs/icons/shield.svg" width="18" height="18" alt="Bloquear"> **Bloquear / Permitir desde la UI** | Crea reglas gestionadas `050-ui-deny-*` / `060-ui-allow-*`; diálogo de confirmación + aviso de proceso crítico. |
+| <img src="docs/icons/calculator.svg" width="18" height="18" alt="Contabilidad"> **Contabilidad precisa** | Resta el payload del túnel VPN para que el proceso VPN muestre solo su propio overhead (sin doble conteo). |
+| <img src="docs/icons/plug.svg" width="18" height="18" alt="Integración"> **Integración profunda con OpenSnitch** | Se ejecuta como una pestaña nativa dentro de la ventana de OpenSnitch — sin ventana flotante separada. |
+| <img src="docs/icons/refresh-cw.svg" width="18" height="18" alt="Idempotente"> **Instalación / desinstalación idempotente** | `install.sh` / `uninstall.sh` repetibles con limpieza de reglas + datos. |
+| <img src="docs/icons/shield-check.svg" width="18" height="18" alt="Seguro"> **Seguro para el perfil** | Solo añade sus propias reglas; nunca toca tu perfil deny-by-default. |
 
 ## ¿Cómo se ve?
+
+![Pestaña Consumo de opensnitch-traffic](docs/consumo.png)
+
+*Pestaña **Consumo** con datos de ejemplo.*
 
 La pestaña **Consumo** aparece junto a *Events*, *Nodes*, *Rules*, *Hosts*, etc.:
 
 - Fila superior: cuatro tarjetas de resumen (Hoy · Este mes · Últimos 7 días ·
   Velocidad actual).
-- Fila de controles: filtro de rango, selectores de fecha, **Actualizar**,
-  **Bloquear/Permitir**, **Ver reglas**.
-- Tabla principal: una fila por aplicación con columnas de descarga / subida /
-  total / velocidad / estado / acción. El ancho de las columnas se puede
-  **redimensionar manualmente** y se mantiene estable mientras los datos se
-  actualizan en tiempo real.
-
-> *Consejo: añade aquí una captura — ejecuta OpenSnitch, abre la pestaña
-> **Consumo** y coloca una imagen en `docs/` y referénciala arriba.*
+- Fila de controles: filtro **Mostrar** (Tiempo real · Hoy · Ayer · Mes ·
+  Personalizado), selectores de fecha (en Personalizado), **Actualizar**, botón de
+  acción (**Bloquear / Permitir / Desbloquear** según la aplicación seleccionada),
+  **Reglas**, **Depend.**, **Conex.** y **Perf.**
+- Tabla principal: una fila por aplicación (árbol expandible con sus subprocesos)
+  y columnas de descarga / subida / total / velocidad / estado / acción. El ancho de
+  las columnas se puede **redimensionar manualmente** y se mantiene estable mientras
+  los datos se actualizan en tiempo real.
 
 ## Arquitectura
 

@@ -2,6 +2,8 @@
 
 <div align="center">
 
+<img src="docs/logo.svg" alt="opensnitch-traffic" width="96" height="96">
+
 # opensnitch-traffic
 
 **Per-application data usage monitor and block/unblock control for [OpenSnitch](https://github.com/evilsocket/opensnitch).**
@@ -17,6 +19,25 @@ and block or allow it directly from the OpenSnitch window.
 </div>
 
 ---
+
+<details>
+<summary><strong>Table of contents</strong></summary>
+
+- [What is this?](#what-is-this)
+- [Features](#features)
+- [How it looks](#how-it-looks)
+- [Architecture](#architecture)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Uninstallation](#uninstallation)
+- [How it works (notes)](#how-it-works-notes)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
+- [Contributing](#contributing)
+- [License](#license)
+
+</details>
 
 ## What is this?
 
@@ -39,27 +60,31 @@ and never modifies your profile rules.
 
 | Feature | Details |
 |---|---|
-| 🔴 **Real-time monitor** | Live per-app RX/TX rates: the collector samples every second and the tab refreshes every 2 seconds. |
-| 📊 **Usage summaries** | Fixed cards: *Today*, *This month*, *Last 7 days*, *Current speed*. |
-| 🗓️ **Flexible ranges** | Filter the table by *Real-time*, *Today*, *Yesterday*, *Month* or a *Custom* date range. |
-| 🚫 **Block / Allow from the UI** | Creates managed rules `050-ui-deny-*` / `060-ui-allow-*`; confirmation dialog + critical-process warning. |
-| 🧮 **Accurate accounting** | Subtract VPN tunnel payload so the VPN process shows only its own overhead (no double counting). |
-| 🧩 **Deep OpenSnitch integration** | Runs as a native tab inside the OpenSnitch window — no separate floating window. |
-| 🔁 **Idempotent install / uninstall** | Repeatable `install.sh` / `uninstall.sh` with clean rule + data cleanup. |
-| 🛡️ **Profile-safe** | Only adds its own rules; never touches your deny-by-default profile. |
+| <img src="docs/icons/activity.svg" width="18" height="18" alt="Monitor"> **Real-time monitor** | Live per-app RX/TX rates: the collector samples every second and the tab refreshes every 2 seconds. |
+| <img src="docs/icons/bar-chart.svg" width="18" height="18" alt="Summaries"> **Usage summaries** | Fixed cards: *Today*, *This month*, *Last 7 days*, *Current speed*. |
+| <img src="docs/icons/calendar.svg" width="18" height="18" alt="Ranges"> **Flexible ranges** | Filter the table by *Real-time*, *Today*, *Yesterday*, *Month* or a *Custom* date range. |
+| <img src="docs/icons/shield.svg" width="18" height="18" alt="Block"> **Block / Allow from the UI** | Creates managed rules `050-ui-deny-*` / `060-ui-allow-*`; confirmation dialog + critical-process warning. |
+| <img src="docs/icons/calculator.svg" width="18" height="18" alt="Accounting"> **Accurate accounting** | Subtract VPN tunnel payload so the VPN process shows only its own overhead (no double counting). |
+| <img src="docs/icons/plug.svg" width="18" height="18" alt="Integration"> **Deep OpenSnitch integration** | Runs as a native tab inside the OpenSnitch window — no separate floating window. |
+| <img src="docs/icons/refresh-cw.svg" width="18" height="18" alt="Idempotent"> **Idempotent install / uninstall** | Repeatable `install.sh` / `uninstall.sh` with clean rule + data cleanup. |
+| <img src="docs/icons/shield-check.svg" width="18" height="18" alt="Profile-safe"> **Profile-safe** | Only adds its own rules; never touches your deny-by-default profile. |
 
 ## How it looks
+
+![opensnitch-traffic Consumo tab](docs/consumo.png)
+
+*The **Consumo** tab with sample data.*
 
 The **Consumo** tab appears next to *Events*, *Nodes*, *Rules*, *Hosts*, etc.:
 
 - Top row: four summary cards (Today · This month · Last 7 days · Current speed).
-- Controls row: range filter, date pickers, **Refresh**, **Block/Allow**, **View rules**.
-- Main table: one row per application with download / upload / total / speed /
-  state / action columns. Column widths are **manually resizable** and stay
-  stable while data updates in real time.
-
-> *Tip: add a screenshot here — run OpenSnitch, open the **Consumo** tab and
-> drop an image into `docs/` and reference it above.*
+- Controls row: **Mostrar** (show) filter (Real-time · Today · Yesterday · Month ·
+  Custom), date pickers (in Custom mode), **Actualizar** (refresh), the action
+  button (**Block / Allow / Unblock** for the selected app), **Reglas** (rules),
+  **Depend.** (dependency map), **Conex.** (connections) and **Perf.** (profiles).
+- Main table: one row per application (expandable tree with its subprocesses)
+  and download / upload / total / speed / state / action columns. Column widths are
+  **manually resizable** and stay stable while data updates in real time.
 
 ## Architecture
 
