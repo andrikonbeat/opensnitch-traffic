@@ -60,14 +60,14 @@ and never modifies your profile rules.
 
 | | Feature | Details |
 |---|---|---|
-| <img src="docs/icons/activity.svg" width="18" height="18" alt="Monitor"> | **Real-time monitor** | Live per-app RX/TX rates: the collector samples every second and the tab refreshes every 2 seconds. |
-| <img src="docs/icons/bar-chart.svg" width="18" height="18" alt="Summaries"> | **Usage summaries** | Fixed cards: *Today*, *This month*, *Last 7 days*, *Current speed*. |
-| <img src="docs/icons/calendar.svg" width="18" height="18" alt="Ranges"> | **Flexible ranges** | Filter the table by *Real-time*, *Today*, *Yesterday*, *Month* or a *Custom* date range. |
-| <img src="docs/icons/shield.svg" width="18" height="18" alt="Block"> | **Block / Allow from the UI** | Creates managed rules `050-ui-deny-*` / `060-ui-allow-*`; confirmation dialog + critical-process warning. |
-| <img src="docs/icons/calculator.svg" width="18" height="18" alt="Accounting"> | **Accurate accounting** | Subtract VPN tunnel payload so the VPN process shows only its own overhead (no double counting). |
-| <img src="docs/icons/plug.svg" width="18" height="18" alt="Integration"> | **Deep OpenSnitch integration** | Runs as a native tab inside the OpenSnitch window — no separate floating window. |
-| <img src="docs/icons/refresh-cw.svg" width="18" height="18" alt="Idempotent"> | **Idempotent install / uninstall** | Repeatable `install.sh` / `uninstall.sh` with clean rule + data cleanup. |
-| <img src="docs/icons/shield-check.svg" width="18" height="18" alt="Profile-safe"> | **Profile-safe** | Only adds its own rules; never touches your deny-by-default profile. |
+| <img src="docs/icons/activity.svg" width="24" height="24" alt="Monitor"> | **Real-time monitor** | Live per-app RX/TX rates: the collector samples every second and the tab refreshes every 2 seconds. |
+| <img src="docs/icons/bar-chart.svg" width="24" height="24" alt="Summaries"> | **Usage summaries** | Fixed cards: *Today*, *This month*, *Last 7 days*, *Current speed*. |
+| <img src="docs/icons/calendar.svg" width="24" height="24" alt="Ranges"> | **Flexible ranges** | Filter the table by *Real-time*, *Today*, *Yesterday*, *Month* or a *Custom* date range. |
+| <img src="docs/icons/shield.svg" width="24" height="24" alt="Block"> | **Block / Allow from the UI** | Creates managed rules `050-ui-deny-*` / `060-ui-allow-*`; confirmation dialog + critical-process warning. |
+| <img src="docs/icons/calculator.svg" width="24" height="24" alt="Accounting"> | **Accurate accounting** | Subtract VPN tunnel payload so the VPN process shows only its own overhead (no double counting). |
+| <img src="docs/icons/plug.svg" width="24" height="24" alt="Integration"> | **Deep OpenSnitch integration** | Runs as a native tab inside the OpenSnitch window — no separate floating window. |
+| <img src="docs/icons/refresh-cw.svg" width="24" height="24" alt="Idempotent"> | **Idempotent install / uninstall** | Repeatable `install.sh` / `uninstall.sh` with clean rule + data cleanup. |
+| <img src="docs/icons/shield-check.svg" width="24" height="24" alt="Profile-safe"> | **Profile-safe** | Only adds its own rules; never touches your deny-by-default profile. |
 
 ## How it looks
 
